@@ -1354,3 +1354,105 @@ TEST_F(HybmComposeDataOpTest, MissingGlobalRecordStopsFallbackAndPreservesError)
     dataOp.UnInitialize();
     ASSERT_EQ(1UL, sdmaDataOpMock->uninitializeCount);
 }
+
+#include <array>
+#include <cstdlib>
+#include <fstream>
+#include <unistd.h>
+
+TEST(HybmPeerOrderCpuTest, DescriptorContract)
+{
+    hybm_options options{};
+    options.rankId = 18;
+    options.bmType = HYBM_TYPE_HOST_INITIATE;
+    options.bmDataOpType = HYBM_DOP_TYPE_DEVICE_RDMA;
+    auto tag = std::make_shared<ock::mf::HybmEntityTagInfo>();
+    auto recorder = std::make_shared<DataOperatorMock>("CPU descriptor recorder");
+    ock::mf::HostComposeDataOp dataOp(options, nullptr, tag);
+    dataOp.devRdmaDataOperator_ = recorder;
+    dataOp.dataOperators_[HYBM_DOP_TYPE_DEVICE_RDMA] = recorder;
+    for (uint32_t peer = 0; peer < 16; ++peer) {
+        dataOp.rankProtocols_[peer][0] = HYBM_DOP_TYPE_DEVICE_RDMA;
+    }
+    std::array<void *, 48> sources{};
+    std::array<void *, 48> destinations{};
+    std::array<uint64_t, 48> sizes{};
+    ock::mf::ExtOptions ext{};
+    ext.stream = reinterpret_cast<void *>(0x4321);
+    ext.flags = 0x1234;
+    ext.hostShmPolicy = ock::mf::HostShmPolicy::EXCLUDE;
+    for (uint32_t i = 0; i < 48; ++i) {
+        sources[i] = reinterpret_cast<void *>(0x10000ULL + i * 0x2000ULL);
+        destinations[i] = reinterpret_cast<void *>(0x100000ULL + i * 0x2000ULL);
+        sizes[i] = i < 16 ? 16 : (i < 32 ? 257 : 4096);
+        ext.groupMap[{i % 16, options.rankId}].push_back(i);
+    }
+    auto originalGroups = ext.groupMap;
+    const auto originalSources = sources;
+    const auto originalDestinations = destinations;
+    const auto originalSizes = sizes;
+    std::vector<uint32_t> originalOrder;
+    for (const auto &group : ext.groupMap) {
+        originalOrder.push_back(group.first.first);
+    }
+    std::vector<uint32_t> visited;
+    recorder->batchDataCopyHook = [&](hybm_batch_copy_params &actual,
+                                            const ock::mf::ExtOptions &actualOptions) {
+        const auto peer = actualOptions.srcRankId;
+        visited.push_back(peer);
+        EXPECT_EQ(actual.batchSize, 3);
+        EXPECT_EQ(actualOptions.destRankId, options.rankId);
+        EXPECT_EQ(actualOptions.stream, ext.stream);
+        EXPECT_EQ(actualOptions.flags, ext.flags);
+        EXPECT_EQ(actualOptions.hostShmPolicy, ext.hostShmPolicy);
+        for (uint32_t j = 0; j < actual.batchSize; ++j) {
+            const auto index = peer + 16 * j;
+            EXPECT_EQ(actual.sources[j], sources[index]);
+            EXPECT_EQ(actual.destinations[j], destinations[index]);
+            EXPECT_EQ(actual.dataSizes[j], sizes[index]);
+        }
+    };
+    hybm_batch_copy_params params{sources.data(), destinations.data(), sizes.data(), 48};
+    const auto marker = std::string("/tmp/mf-peer-order-") + std::to_string(getpid());
+    ASSERT_EQ(setenv("MF_REPLAY_PEER_ORDER_MARKER", marker.c_str(), 1), 0);
+    const auto backend = std::getenv("MF_HYBM_RDMA_USE_OPENDCC");
+    const bool enabled = backend != nullptr && std::string(backend) == "1";
+    for (const bool mode : {false, true, false}) {
+        if (mode) {
+            std::ofstream file(marker);
+            file << "bounded CPU contract fixture\n";
+        } else {
+            unlink(marker.c_str());
+        }
+        visited.clear();
+        EXPECT_EQ(dataOp.BatchDataCopyByGroup(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, ext), BM_OK);
+        EXPECT_EQ(visited.size(), 16);
+        if (mode && enabled) {
+            std::vector<uint32_t> cyclic;
+            for (uint32_t i = 0; i < 16; ++i) {
+                cyclic.push_back((i + 2) % 16);
+            }
+            EXPECT_EQ(visited, cyclic);
+        } else {
+            EXPECT_EQ(visited, originalOrder);
+        }
+        EXPECT_EQ(ext.groupMap, originalGroups);
+        EXPECT_EQ(sources, originalSources);
+        EXPECT_EQ(destinations, originalDestinations);
+        EXPECT_EQ(sizes, originalSizes);
+    }
+    {
+        std::ofstream file(marker);
+        file << "write direction remains original\n";
+    }
+    visited.clear();
+    EXPECT_EQ(dataOp.BatchDataCopyByGroup(params, HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, ext), BM_OK);
+    EXPECT_EQ(visited, originalOrder);
+    recorder->batchDataCopyResult = BM_DL_FUNCTION_FAILED;
+    visited.clear();
+    EXPECT_EQ(dataOp.BatchDataCopyByGroup(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, ext), BM_DL_FUNCTION_FAILED);
+    EXPECT_EQ(visited.size(), 1);
+    EXPECT_EQ(unlink(marker.c_str()), 0);
+    EXPECT_EQ(unsetenv("MF_REPLAY_PEER_ORDER_MARKER"), 0);
+    dataOp.UnInitialize();
+}

@@ -12,6 +12,9 @@
 #include <new>
 #include <array>
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <unistd.h>
 #include <utility>
 
 #include "hybm_logger.h"
@@ -19,6 +22,7 @@
 #include "vendor/ascend/acl_rt_def.h"
 #include "mf_env_define.h"
 #include "mf_env_util.h"
+#include "mf_opendcc_config.h"
 #include "hybm_compose_data_op.h"
 #include "hybm_mem_segment.h"
 #include "compose_transport_manager.h"
@@ -267,7 +271,25 @@ Result HostComposeDataOp::BatchDataCopy(hybm_batch_copy_params &params, hybm_dat
 Result HostComposeDataOp::BatchDataCopyByGroup(hybm_batch_copy_params &params, hybm_data_copy_direction direction,
                                                const ExtOptions &options) noexcept
 {
-    for (const auto &[p2pInfo, indices] : options.groupMap) {
+    using Group = decltype(options.groupMap)::value_type;
+    std::vector<const Group *> ordered;
+    const auto marker = std::getenv("MF_REPLAY_PEER_ORDER_MARKER");
+    if (OpenDccEnabled() && direction == HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE && marker != nullptr &&
+        access(marker, F_OK) == 0) {
+        static std::atomic<uint32_t> nextLane{0};
+        static thread_local const uint32_t lane = nextLane.fetch_add(1, std::memory_order_relaxed) % 4;
+        const uint32_t pivot = (options_.rankId + lane * 4) % 16;
+        ordered.reserve(options.groupMap.size());
+        for (const auto &group : options.groupMap) {
+            ordered.push_back(&group);
+        }
+        std::sort(ordered.begin(), ordered.end(), [pivot](const Group *left, const Group *right) {
+            return (left->first.first + 16 - pivot) % 16 < (right->first.first + 16 - pivot) % 16;
+        });
+    }
+    auto next = options.groupMap.begin();
+    for (size_t index = 0; index < options.groupMap.size(); ++index) {
+        const auto &[p2pInfo, indices] = ordered.empty() ? *next++ : *ordered[index];
         ExtOptions copyOptions{};
         copyOptions.srcRankId = p2pInfo.first;
         copyOptions.destRankId = p2pInfo.second;
