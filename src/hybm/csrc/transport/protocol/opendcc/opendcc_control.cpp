@@ -150,7 +150,7 @@ Result OpenDccTransportManager::CreateTunnel(Peer &peer)
     if (peer.tunnel != nullptr) {
         return BM_OK;
     }
-    hcc_tunnel_options_t options{128, MfEnvUtil::GetOptionalUintOrDefault(env::MF_DEVICE_RDMA_TC, RDMA_TRAFFIC_CLASS)};
+    hcc_tunnel_options_t options{256, MfEnvUtil::GetOptionalUintOrDefault(env::MF_DEVICE_RDMA_TC, RDMA_TRAFFIC_CLASS)};
     peer.tunnel = DlOpenDccApi::hcc_tunnel_create(communicator_, &options);
     BM_ASSERT_LOG_AND_RETURN(peer.tunnel != nullptr, "Create openDCC peer tunnel failed", BM_DL_FUNCTION_FAILED);
     return BM_OK;

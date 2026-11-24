@@ -16,7 +16,7 @@
 #include "under_api/hccp/genetty_dl_hccp_api.h"
 
 namespace ock::openDCC::verbs {
-inline constexpr uint32_t A3_RDMA_BATCH_LIMIT = 127;
+inline constexpr uint32_t A3_RDMA_BATCH_LIMIT = 255;
 // The frozen SDK modes support at least 16 outstanding READs.
 inline constexpr uint32_t A3_RDMA_READ_LIMIT = 16;
 
