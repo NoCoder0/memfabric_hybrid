@@ -21,6 +21,7 @@ def main():
     parser = argparse.ArgumentParser(description="Compare paired 128K/256K measurements without a regression allowance")
     parser.add_argument("baseline", type=Path)
     parser.add_argument("opendcc", type=Path)
+    parser.add_argument("--128k-only", action="store_true", help="Require only 128K results", dest="only_128k")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     old = json.loads(args.baseline.read_text())
@@ -35,7 +36,8 @@ def main():
     before = {(s["input_tokens"], s["stage"], s["round"]): s for s in old["stages"]}
     after = {(s["input_tokens"], s["stage"], s["round"]): s for s in new["stages"]}
     require(before.keys() == after.keys(), "Missing paired stages/rounds")
-    require({key[0] for key in before} == {131072, 262144}, "Require only 128K and 256K results")
+    lengths, scope = ({131072}, "128K") if args.only_128k else ({131072, 262144}, "128K and 256K")
+    require({key[0] for key in before} == lengths, f"Require only {scope} results")
     rows = []
     for key, baseline in before.items():
         candidate = after[key]
@@ -61,7 +63,7 @@ def main():
     passed = all(metric["passed"] for row in rows for metric in row["metrics"].values())
     args.output.write_text(json.dumps({"passed": passed, "stages": rows}, indent=2) + "\n")
     require(passed, "Performance regression: inspect report; repeat paired rounds to assess measurement variation")
-    print("All supplied paired 128K/256K stages meet the no-regression criterion.")
+    print(f"All supplied paired {scope} stages meet the no-regression criterion.")
 
 
 if __name__ == "__main__":
