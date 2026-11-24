@@ -494,6 +494,17 @@ Result ComposeTransportManager::RemoveRanks(const std::vector<uint32_t> &removed
 
 Result ComposeTransportManager::ConnectRank(uint32_t rankId)
 {
+#ifdef BUILD_OPENDCC
+    if (options_.useOpenDcc) {
+        const auto device = std::dynamic_pointer_cast<OpenDccTransportManager>(FindTransport(DEVICE_RDMA_PROTOCOL));
+        if (device != nullptr && device->IsMetadataOnlyPeer(rankId)) {
+            std::lock_guard<std::mutex> lock(connectedProtocolsMutex_);
+            connectedProtocols_.erase(rankId);
+            BM_LOG_DEBUG("openDCC metadata-only peer: local rank=" << options_.rankId << " peer rank=" << rankId);
+            return BM_OK;
+        }
+    }
+#endif
     const auto protocols = BuildRankProtocols(rankId);
     std::vector<uint32_t> connected;
     Result lastResult = BM_OK;

@@ -37,6 +37,7 @@ public:
     Result RemoveRanks(const std::vector<uint32_t> &ranks) override;
     Result ConnectRank(uint32_t rank) override;
     std::vector<uint32_t> GetConnectedProtocols(uint32_t rank) const override;
+    bool IsMetadataOnlyPeer(uint32_t rank) const;
     Result UpdateRankOptions(const HybmTransPrepareOptions &options) override;
     const std::string &GetNic() const override
     {
@@ -93,6 +94,8 @@ private:
     hcc_options_t context_{};
     hcc_t communicator_ = nullptr;
     bool initialized_ = false;
+    bool heterogeneousOnly_ = false;
+    bool traceCompletions_ = false;
     std::map<uint64_t, Memory> memories_;
     std::map<uint32_t, std::shared_ptr<Peer>> peers_;
     acc::AccTcpServerPtr server_;

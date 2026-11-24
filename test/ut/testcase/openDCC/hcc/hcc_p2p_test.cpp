@@ -681,4 +681,36 @@ TEST_F(HccP2pTest, TwoEntityIdsShareBasePortAndKeepIndependentConnections)
         EXPECT_EQ(manager->CloseDevice(), BM_OK);
     }
 }
+
+#if defined(NO_XPU)
+TEST_F(HccP2pTest, HeterogeneousModeKeepsSameProviderPeerOffTheDataPlane)
+{
+    auto tags = std::make_shared<HybmEntityTagInfo>();
+    hybm_options entityOptions{};
+    entityOptions.bmDataOpType = HYBM_DOP_TYPE_DEVICE_RDMA;
+    ASSERT_EQ(tags->TagInfoInit(entityOptions), BM_OK);
+    ComposeTransportManager manager(tags);
+    TransportOptions options{};
+    options.rankCount = 3;
+    options.initialType = HYBM_TYPE_HOST_INITIATE;
+    options.protocol = HYBM_DOP_TYPE_DEVICE_RDMA;
+    options.useOpenDcc = true;
+    options.nic = "tcp://127.0.0.1:21000";
+    setenv("MF_OPENDCC_RDMA_IP", "127.0.0.1", 1);
+    setenv("MF_OPENDCC_HETEROGENEOUS_ONLY", "1", 1);
+    const auto opened = manager.OpenDevice(options);
+    unsetenv("MF_OPENDCC_HETEROGENEOUS_ONLY");
+    ASSERT_EQ(opened, BM_OK);
+
+    HybmTransPrepareOptions prepare;
+    auto &peer = prepare.options[1];
+    peer.nic = "device#" + manager.GetTransport(HYBM_DOP_TYPE_DEVICE_RDMA)->GetNic() + ";";
+    peer.privateData = manager.GetPrivateData();
+    ASSERT_EQ(manager.Prepare(prepare), BM_OK);
+    EXPECT_EQ(manager.ConnectRank(1), BM_OK);
+    EXPECT_TRUE(manager.GetConnectedProtocols(1).empty());
+    EXPECT_NE(manager.ConnectRank(2), BM_OK);
+    EXPECT_EQ(manager.CloseDevice(), BM_OK);
+}
+#endif
 } // namespace

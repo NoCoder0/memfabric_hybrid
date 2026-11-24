@@ -77,6 +77,8 @@ Result OpenDccTransportManager::OpenDevice(const TransportOptions &options)
     if (ret != BM_OK) {
         return ret;
     }
+    heterogeneousOnly_ = env::GetEnvStr("MF_OPENDCC_HETEROGENEOUS_ONLY") == "1";
+    traceCompletions_ = env::GetEnvStr("MF_OPENDCC_TRACE_COMPLETIONS") == "1";
     bool device = context_.provider == DEVICE_RDMA_GENETTY;
     ret = DlOpenDccApi::hcc_init(device ? GEN_PROT_DEVICE_RDMA : GEN_PROT_HOST_RDMA, device ? "ascend" : "kunpeng", 0);
     if (ret != HCC_OK) {
@@ -253,13 +255,17 @@ Result OpenDccTransportManager::Prepare(const HybmTransPrepareOptions &options)
                                      info.privateData.key.WordCount() == 2 &&
                                      be64toh(info.privateData.key.keys[0]) == MEMORY_FORMAT,
                                  "Invalid openDCC peer metadata, rank=" << entry.first, BM_INVALID_PARAM);
+        const auto provider = be64toh(info.privateData.key.keys[1]);
+        BM_ASSERT_LOG_AND_RETURN(provider == HOST_RDMA_GENETTY || provider == DEVICE_RDMA_GENETTY,
+                                 "Invalid openDCC peer provider, rank=" << entry.first << " provider=" << provider,
+                                 BM_INVALID_PARAM);
         auto &peer = peers_[entry.first];
         if (peer == nullptr) {
             peer = std::make_shared<Peer>();
         }
         std::lock_guard<std::mutex> peerLock(peer->mutex);
         peer->nic = info.nic;
-        peer->provider = static_cast<genetty_type_t>(be64toh(info.privateData.key.keys[1]));
+        peer->provider = static_cast<genetty_type_t>(provider);
         std::vector<Memory> memories;
         for (const auto &key : info.memKeys) {
             Memory memory;
@@ -298,6 +304,19 @@ std::vector<uint32_t> OpenDccTransportManager::GetConnectedProtocols(uint32_t ra
         }
     }
     return {};
+}
+
+bool OpenDccTransportManager::IsMetadataOnlyPeer(uint32_t rank) const
+{
+    if (!heterogeneousOnly_) {
+        return false;
+    }
+    auto peer = FindPeer(rank);
+    if (peer == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(peer->mutex);
+    return !peer->removed && peer->provider == context_.provider;
 }
 
 Result OpenDccTransportManager::RemoveRanks(const std::vector<uint32_t> &ranks)
@@ -391,9 +410,9 @@ Result OpenDccTransportManager::Transfer(uint32_t rank, const CopyDescriptor &de
         BM_LOG_ERROR("Cannot release completed openDCC request, rank=" << rank);
         std::abort();
     }
-    if (ret == HCC_OK) {
+    if (ret == HCC_OK && traceCompletions_) {
         for (const auto &desc : descs) {
-            BM_LOG_DEBUG("openDCC completed op=" << operation << " rank=" << rank << " local=0x" << std::hex
+            BM_LOG_INFO("openDCC completed op=" << operation << " rank=" << rank << " local=0x" << std::hex
                                                  << desc.local_address << " remote=0x" << desc.remote_address
                                                  << std::dec << " size=" << desc.size);
         }
