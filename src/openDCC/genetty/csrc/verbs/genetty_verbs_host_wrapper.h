@@ -775,6 +775,7 @@ public:
     uint32_t Psn() const noexcept;
     uint32_t SendQueueDepth() const noexcept;
     uint32_t RecvQueueDepth() const noexcept;
+    uint8_t MaxReadAtomic() const noexcept { return maxRdAtomic_; }
     enum ibv_qp_state State() const noexcept;
     const VerbsContextPtr &Context() const noexcept;
 

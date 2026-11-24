@@ -105,6 +105,11 @@ private:
     void DestroyInner() noexcept;
 
 private:
+    struct DrainSource {
+        uint32_t value = 1;
+        VerbsMRPtr mr;
+    };
+    std::unique_ptr<DrainSource> drain_;
     VerbsQPPtr qp_;          /* real qp */
     GenettyOptions options_; /* options of the genetty */
     std::mutex mutex_;       /* mutex */

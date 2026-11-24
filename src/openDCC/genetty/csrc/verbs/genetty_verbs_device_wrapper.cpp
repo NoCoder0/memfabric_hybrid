@@ -71,9 +71,11 @@ Result DeviceRdmaContext::InitializeApis() noexcept
     if (result != GEN_OK) {
         return result;
     }
-    result = TsdApi::Load();
-    if (result != GEN_OK) {
-        return result;
+    if (!UseSharedA3Rdev()) {
+        result = TsdApi::Load();
+        if (result != GEN_OK) {
+            return result;
+        }
     }
     result = HccpApi::Load();
     if (result != GEN_OK) {
@@ -88,6 +90,9 @@ Result DeviceRdmaContext::Initialize(uint32_t userDeviceId, const std::string &d
     auto result = SelectDevice(userDeviceId);
     if (result != GEN_OK) {
         return result;
+    }
+    if (UseSharedA3Rdev()) {
+        return AcquireSharedDeviceRdev(physicalDeviceId_, deviceIp_, rdmaHandle_, rdmaLease_);
     }
     result = OpenTsd();
     if (result != GEN_OK) {
@@ -122,7 +127,8 @@ Result DeviceRdmaContext::CreateQueue(const GenettyOptions &options, uint32_t cq
     GEN_ASSERT_MSG_RETURN(queue != nullptr, "Allocate Device QP failed", GEN_MALLOC_FAILED);
     /* Retain the owner before acquiring hardware resources, including partial initialization. */
     queues_[queue.Get()] = queue;
-    auto result = queue->Initialize(rdmaHandle_, userDeviceId_, logicDeviceId_, options, cqDepth, id);
+    auto result = queue->Initialize(rdmaHandle_, userDeviceId_, logicDeviceId_, options, cqDepth, id,
+                                    rdmaLease_ != nullptr);
     if (result != GEN_OK) {
         if (queue->Destroy() == GEN_OK) {
             queues_.erase(queue.Get());
@@ -240,6 +246,8 @@ void DeviceRdmaContext::KeepPendingCleanup() noexcept
                              "Cleanup owner is null, userDeviceId(" << userDeviceId_ << ")");
     auto pending = cleanupContext_.release();
     pending->rdmaHandle_ = rdmaHandle_;
+    pending->rdmaLease_ = rdmaLease_;
+    rdmaLease_ = nullptr;
     pending->raInitialized_ = raInitialized_;
     pending->tsdOpened_ = tsdOpened_;
     pending->userDeviceId_ = userDeviceId_;
@@ -479,6 +487,9 @@ Result DeviceRdmaContext::OpenRdmaDevice() noexcept
 
 Result DeviceRdmaContext::CloseRdmaDevice() noexcept
 {
+    if (rdmaLease_ != nullptr) {
+        return ReleaseSharedDeviceRdev(rdmaHandle_, rdmaLease_);
+    }
     if (rdmaHandle_ == nullptr) {
         return GEN_OK;
     }

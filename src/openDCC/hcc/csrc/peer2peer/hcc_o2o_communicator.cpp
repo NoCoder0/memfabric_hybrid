@@ -11,12 +11,14 @@
  */
 #include "hcc_o2o_communicator.h"
 #include "hcc_o2o_tunnel.h"
+#include "verbs/genetty_verbs_info.h"
 
 namespace ock {
 namespace openDCC {
 Result HccO2OCommunicator::Initialize(const hcc_options_t &options)
 {
     if (options.provider == DEVICE_RDMA_GENETTY) {
+        batchDeviceOps_ = verbs::UseSharedA3Rdev();
         context_ = genetty_context_get_by_id(options.provider, options.logic_device_id, 0);
     } else {
         context_ = genetty_context_get_by_ip(options.provider, const_cast<char *>(options.ip), 0);
@@ -48,7 +50,7 @@ Result HccO2OCommunicator::CreateTunnel(hcc_tunnel_options_t *options, HccTunnel
     auto tunnel = mf::MakeRef<HccO2OTunnel>(this);
     HCC_ASSERT_MSG_RETURN(tunnel != nullptr, "Allocate HCC tunnel failed", HCC_MALLOC_FAILED);
     std::lock_guard<std::mutex> lock(mutex_);
-    auto ret = tunnel->Initialize(context_, *options);
+    auto ret = tunnel->Initialize(context_, *options, batchDeviceOps_);
     if (ret != HCC_OK) {
         return ret;
     }

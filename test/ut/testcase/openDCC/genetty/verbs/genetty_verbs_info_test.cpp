@@ -271,6 +271,7 @@ TEST_F(GenettyVerbsInfoTest, LinkInfo_RoundTrip)
     auto text = ExportLinkText(source);
 
     VerbsLinkInfo target;
+    target.MaxDestReadAtomic(8);
     EXPECT_EQ(ImportLinkText(target, text), GEN_OK);
     EXPECT_EQ(target.Version(), source.Version());
     EXPECT_EQ(target.Qpn(), source.Qpn());
@@ -280,8 +281,56 @@ TEST_F(GenettyVerbsInfoTest, LinkInfo_RoundTrip)
     EXPECT_EQ(target.PortNum(), source.PortNum());
     EXPECT_EQ(target.SqDepth(), source.SqDepth());
     EXPECT_EQ(target.RqDepth(), source.RqDepth());
+    EXPECT_EQ(target.MaxDestReadAtomic(), 0U);
     EXPECT_EQ(memcmp(target.Gid(), source.Gid(), ROCE_GID_LEN), 0);
     EXPECT_EQ(ExportLinkText(target), text);
+}
+
+TEST_F(GenettyVerbsInfoTest, LinkInfo_DeviceDrainRoundTrip)
+{
+    VerbsLinkInfo source;
+    source.Type(DEVICE_RDMA_GENETTY);
+    source.Drain({0x100000ULL, sizeof(uint32_t), 42U});
+    genetty_link_info_t info{};
+    ASSERT_EQ(source.Export(&info, 0), GEN_OK);
+    VerbsLinkInfo decoded;
+    auto result = decoded.Import(&info, 0);
+    free(info.data);
+    ASSERT_EQ(result, GEN_OK);
+    EXPECT_EQ(decoded.Type(), DEVICE_RDMA_GENETTY);
+    EXPECT_EQ(decoded.Drain().address, 0x100000ULL);
+    EXPECT_EQ(decoded.Drain().length, sizeof(uint32_t));
+    EXPECT_EQ(decoded.Drain().rkey, 42U);
+}
+
+TEST_F(GenettyVerbsInfoTest, LinkInfo_ReadDepthRoundTrip)
+{
+    VerbsLinkInfo source;
+    source.Type(HOST_RDMA_GENETTY);
+    source.MaxDestReadAtomic(16);
+    auto text = ExportLinkText(source);
+    VerbsLinkInfo target;
+    ASSERT_EQ(ImportLinkText(target, text), GEN_OK);
+    EXPECT_EQ(target.MaxDestReadAtomic(), 16U);
+}
+
+TEST_F(GenettyVerbsInfoTest, LinkInfo_RejectsInvalidReadDepth)
+{
+    VerbsLinkInfo source;
+    source.Type(HOST_RDMA_GENETTY);
+    source.MaxDestReadAtomic(16);
+    const auto original = ExportLinkText(source);
+    const std::string expected = "qp.max_dest_rd_atomic = 16";
+    const auto pos = original.find(expected);
+    ASSERT_NE(pos, std::string::npos);
+    for (auto invalid : {"0", "256", "invalid"}) {
+        auto text = original;
+        text.replace(pos, expected.size(), std::string("qp.max_dest_rd_atomic = ") + invalid);
+        VerbsLinkInfo target;
+        target.MaxDestReadAtomic(8);
+        EXPECT_EQ(ImportLinkText(target, text), GEN_INVALID_PARAM);
+        EXPECT_EQ(target.MaxDestReadAtomic(), 8U);
+    }
 }
 
 TEST_F(GenettyVerbsInfoTest, LinkInfo_ImportPortOutOfRange)

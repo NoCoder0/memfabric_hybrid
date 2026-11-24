@@ -51,6 +51,10 @@ if (NOT VERBS_SRCS)
 endif ()
 add_library(verbs_objects OBJECT ${VERBS_SRCS})
 target_compile_options(verbs_objects PRIVATE -fPIC)
+target_include_directories(verbs_objects PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/hybm/csrc/under_api
+    ${PROJECT_SOURCE_DIR}/src/hybm/ops/hybm_kernel
+)
 
 # append the genetty objects to the single openDCC shared library
 list(APPEND OPENDCC_ALL_OBJECTS

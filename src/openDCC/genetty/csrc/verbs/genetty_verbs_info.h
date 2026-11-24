@@ -29,6 +29,19 @@ constexpr char VERBS_INFO_QP_GID[] = "openDCC.verbs.qp.gid";
 constexpr char VERBS_INFO_QP_PORT[] = "openDCC.verbs.qp.port";
 constexpr char VERBS_INFO_QP_SQ_DEPTH[] = "openDCC.verbs.qp.sq_depth";
 constexpr char VERBS_INFO_QP_RQ_DEPTH[] = "openDCC.verbs.qp.rq_depth";
+constexpr char VERBS_INFO_QP_MAX_DEST_RD_ATOMIC[] = "openDCC.verbs.qp.max_dest_rd_atomic";
+
+constexpr char VERBS_INFO_DRAIN_ADDR[] = "openDCC.verbs.drain.addr";
+constexpr char VERBS_INFO_DRAIN_LEN[] = "openDCC.verbs.drain.len";
+constexpr char VERBS_INFO_DRAIN_RKEY[] = "openDCC.verbs.drain.rkey";
+
+struct VerbsDrainInfo {
+    uint64_t address = 0;
+    uint32_t length = 0;
+    uint32_t rkey = 0;
+};
+
+bool UseSharedA3Rdev() noexcept;
 
 class VerbsLinkInfo final : public LinkInfo {
 public:
@@ -36,6 +49,9 @@ public:
 
     Result Export(genetty_link_info_t *info, uint32_t flags) noexcept override;
     Result Import(genetty_link_info_t *info, uint32_t flags) noexcept override;
+
+    uint32_t MaxDestReadAtomic() const noexcept { return maxDestReadAtomic_; }
+    void MaxDestReadAtomic(uint32_t value) noexcept { maxDestReadAtomic_ = value; }
 
     uint32_t Psn() const noexcept
     {
@@ -71,9 +87,14 @@ public:
     const uint8_t *Gid() const noexcept;
     void Gid(const uint8_t *gid) noexcept;
 
+    void Drain(const VerbsDrainInfo &drain) noexcept { drain_ = drain; }
+    const VerbsDrainInfo &Drain() const noexcept { return drain_; }
+
     friend std::ostream &operator<<(std::ostream &os, const VerbsLinkInfo &info);
 
 private:
+    VerbsDrainInfo drain_{};
+    uint32_t maxDestReadAtomic_ = 0;
     uint32_t psn_ = 0;               /* send packet sequence number */
     uint32_t mtu_ = 0;               /* ibv_mtu value, zero until Device QP reports its path MTU */
     uint16_t lid_ = 0;               /* local id */

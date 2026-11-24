@@ -246,6 +246,22 @@ Result VerbsHostQp::Initialize(const GenettyOptions &options) noexcept
         qp_->SetGid(hostCq->gid_);
     }
 
+    if (UseSharedA3Rdev()) {
+        drain_.reset(new(std::nothrow) DrainSource());
+        if (drain_ == nullptr) {
+            GEN_LOG_ERROR("Allocate CX7 Drain source failed");
+            qp_ = nullptr;
+            return GEN_MALLOC_FAILED;
+        }
+        result = qp_->Context()->RegisterMr(reinterpret_cast<uint64_t>(&drain_->value), sizeof(drain_->value),
+                                            IBV_ACCESS_REMOTE_READ, drain_->mr);
+        if (result != GEN_OK) {
+            drain_.reset();
+            qp_ = nullptr;
+            return result;
+        }
+    }
+
     /* step4: assign id */
     options_ = options;
     id_ = GENETTY_ID_GENERATOR.fetch_add(1, std::memory_order_relaxed);
@@ -280,7 +296,13 @@ void VerbsHostQp::DestroyInner() noexcept
     uint32_t qpNum = 0;
     if (qp_ != nullptr) {
         qpNum = qp_->QpNumber();
-        qp_->Destroy();
+        if (drain_ != nullptr && qp_->Quiesce() != GEN_OK) {
+            GEN_LOG_ERROR("Retain CX7 Drain MR after failed QP destroy, qpn(" << qpNum << ")");
+            (void)drain_.release();
+        } else {
+            qp_->Destroy();
+            drain_.reset();
+        }
         qp_ = nullptr;
     }
 
@@ -332,6 +354,10 @@ Result VerbsHostQp::Export(uint32_t flags, genetty_link_info_t *info)
     linkInfo.Gid(qpInfo.gid);
     linkInfo.SqDepth(qp_->SendQueueDepth());
     linkInfo.RqDepth(qp_->RecvQueueDepth());
+    linkInfo.MaxDestReadAtomic(qp_->MaxReadAtomic());
+    if (drain_ != nullptr) {
+        linkInfo.Drain({drain_->mr->Address(), sizeof(drain_->value), drain_->mr->Rkey()});
+    }
 
     /* step4: call VerbsLinkInfo to export info */
     result = linkInfo.Export(info, flags);

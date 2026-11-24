@@ -64,7 +64,6 @@ struct DeviceTsWriter::Impl {
     uint32_t sq = 0;
     uint32_t cq = 0;
     uint32_t logicCq = 0;
-    uint32_t depth = TS_SQ_DEPTH;
     uint32_t tail = 0;
     uint32_t task = 0;
     uint64_t dbAddress = 0;
@@ -161,14 +160,12 @@ Result DeviceTsWriter::Impl::AllocateQueue() noexcept
     halSqCqQueryInfo info{};
     info.type = DRV_NORMAL_TYPE;
     info.sqId = sq;
-    info.prop = DRV_SQCQ_PROP_SQ_DEPTH;
-    result = query(logicId, &info);
-    GEN_ASSERT_MSG_RETURN(result == 0 && info.value[0] > 1 && info.value[0] <= UINT16_MAX,
-                          "Query TS SQ depth failed, result(" << result << ")", GEN_DEVICE_ERROR);
-    depth = info.value[0];
+    /* The host HAL does not query depth for this SQ type. The private SQ uses its allocation depth. */
     info.prop = DRV_SQCQ_PROP_SQ_TAIL;
     result = query(logicId, &info);
-    GEN_ASSERT_MSG_RETURN(result == 0 && info.value[0] < depth, "Query TS SQ tail failed, result(" << result << ")",
+    GEN_ASSERT_MSG_RETURN(result == 0 && info.value[0] < TS_SQ_DEPTH,
+                          "Query TS SQ tail failed, sq(" << sq << "), tail(" << info.value[0] << "), result(" << result
+                                                         << ")",
                           GEN_DEVICE_ERROR);
     tail = info.value[0];
     return GEN_OK;
@@ -303,7 +300,7 @@ Result DeviceTsWriter::Submit(uint64_t dbInfo, uint32_t timeoutMs) noexcept
     auto &sqe = state.sqe.writeValueSqe;
     sqe.header.type = TS_WRITE_VALUE_TYPE;
     sqe.header.rt_stream_id = static_cast<uint16_t>(state.stream);
-    sqe.header.task_id = static_cast<uint16_t>(state.task++ % state.depth);
+    sqe.header.task_id = static_cast<uint16_t>(state.task++ % TS_SQ_DEPTH);
     sqe.kernel_credit = TS_KERNEL_CREDIT;
     sqe.awsize = TS_WRITE_SIZE_64;
     sqe.write_addr_low = static_cast<uint32_t>(state.dbAddress);
@@ -317,7 +314,7 @@ Result DeviceTsWriter::Submit(uint64_t dbInfo, uint32_t timeoutMs) noexcept
     info.timeout = TS_SEND_TIMEOUT_MS;
     info.sqe_addr = reinterpret_cast<uint8_t *>(&state.sqe);
     info.sqe_num = 1;
-    state.tail = (state.tail + 1) % state.depth;
+    state.tail = (state.tail + 1) % TS_SQ_DEPTH;
     state.inFlight = true;
     result = state.send(state.logicId, &info);
     GEN_ASSERT_MSG_RETURN(result == 0, "Submit TS doorbell failed, result(" << result << ")", GEN_POST_FAILED);

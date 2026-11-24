@@ -12,12 +12,20 @@
 #include "hcc_o2o_tunnel.h"
 
 #include <algorithm>
+#include <array>
+#include "verbs/genetty_verbs_device_aicpu.h"
 #include <thread>
 
 namespace ock {
 namespace openDCC {
-Result HccO2OTunnel::Initialize(genetty_context_t context, const hcc_tunnel_options_t &options)
+Result HccO2OTunnel::Initialize(genetty_context_t context, const hcc_tunnel_options_t &options,
+                                bool batchDeviceOps)
 {
+    if (batchDeviceOps) {
+        HCC_ASSERT_MSG_RETURN(options.queue_depth > 1, "A3 queue needs room for the fenced READ",
+                              HCC_INVALID_PARAM);
+        batchLimit_ = std::min(verbs::A3_RDMA_BATCH_LIMIT, options.queue_depth - 1);
+    }
     genetty_cq_options_t cqOptions{};
     genetty_cq_options_init(&cqOptions);
     cqOptions.context = context;
@@ -117,7 +125,9 @@ Result HccO2OTunnel::Submit(genetty_op_type_t operation, const hcc_copy_desc_t *
 
 Result HccO2OTunnel::Fail(HccRequest &request, Result error)
 {
-    HCC_LOG_ERROR("HCC batch failed, request(" << request.completion << "), result(" << error << ")");
+    HCC_LOG_ERROR("HCC batch failed, request(" << request.completion << "), descriptors completed("
+                                               << request.index << "/" << request.descriptors.size() << "), result("
+                                               << error << ")");
     ready_ = false;
     stopped_ = true;
     auto ret = genetty_quiesce(qp_);
@@ -143,30 +153,37 @@ Result HccO2OTunnel::Progress(HccRequest &request)
             return HCC_BUSY;
         }
         request.posted = false;
-        request.offset += request.postedSize;
-        if (request.offset == request.descriptors[request.index].size) {
-            request.offset = 0;
-            ++request.index;
-        }
+        request.index = request.nextIndex;
+        request.offset = request.nextOffset;
     }
     if (request.index == request.descriptors.size()) {
         request.result = HCC_OK;
         return HCC_OK;
     }
-    const auto &desc = request.descriptors[request.index];
-    genetty_batch_op_data_t data{};
-    data.laddress = reinterpret_cast<void *>(desc.local_address + request.offset);
-    data.raddress = reinterpret_cast<void *>(desc.remote_address + request.offset);
-    data.lsize = data.rsize = static_cast<uint32_t>(std::min<uint64_t>(desc.size - request.offset, UINT32_MAX));
-    data.lkey = desc.lkey;
-    data.rkey = desc.rkey;
+    std::array<genetty_batch_op_data_t, verbs::A3_RDMA_BATCH_LIMIT> data;
+    uint32_t count = 0;
+    request.nextIndex = request.index;
+    request.nextOffset = request.offset;
+    while (count < batchLimit_ && request.nextIndex < request.descriptors.size()) {
+        const auto &desc = request.descriptors[request.nextIndex];
+        auto &item = data[count++];
+        item.laddress = reinterpret_cast<void *>(desc.local_address + request.nextOffset);
+        item.raddress = reinterpret_cast<void *>(desc.remote_address + request.nextOffset);
+        item.lsize = item.rsize = static_cast<uint32_t>(std::min<uint64_t>(desc.size - request.nextOffset, UINT32_MAX));
+        item.lkey = desc.lkey;
+        item.rkey = desc.rkey;
+        request.nextOffset += item.lsize;
+        if (request.nextOffset == desc.size) {
+            request.nextOffset = 0;
+            ++request.nextIndex;
+        }
+    }
     genetty_batch_op_options_t options{};
     options.op_type = request.operation;
     options.signal = options.kick_db = 1;
     options.usr_ctx = request.completion = ++nextId_;
-    request.postedSize = data.lsize;
     request.posted = true;
-    auto ret = genetty_batch_post(qp_, &data, 1, &options);
+    auto ret = genetty_batch_post(qp_, data.data(), count, &options);
     return ret == GEN_OK ? HCC_BUSY : Fail(request, HCC_POST_FAILED);
 }
 

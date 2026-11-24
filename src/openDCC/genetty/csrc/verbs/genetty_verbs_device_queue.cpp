@@ -10,6 +10,12 @@
  * See the Mulan PSL v2 for more details.
  */
 #include "genetty_verbs_device_queue.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <string_view>
+
 namespace ock {
 namespace openDCC {
 namespace verbs {
@@ -20,6 +26,7 @@ constexpr uint32_t DEVICE_QP_INLINE = 32;
 constexpr uint32_t DEVICE_QP_SERVICE_LEVEL = 4; /* A3 RoCE service level */
 constexpr uint32_t DEVICE_QP_RETRY = 7;
 constexpr uint32_t DEVICE_QP_TIMEOUT = 20;
+constexpr std::array<std::string_view, 5> DEVICE_PATH_MTUS = {"256", "512", "1024", "2048", "4096"};
 constexpr uint32_t DEVICE_DB_TIMEOUT_MS = 60000;
 constexpr uint32_t DEVICE_WRITE_OPCODE = 0;
 constexpr uint32_t DEVICE_READ_OPCODE = 4;
@@ -28,7 +35,7 @@ constexpr int DEVICE_WC_READ = 2;
 } // namespace
 
 Result DeviceVerbsQueue::Initialize(void *rdev, uint32_t userId, uint32_t logicId, const GenettyOptions &options,
-                                    uint32_t cqDepth, uint64_t id) noexcept
+                                    uint32_t cqDepth, uint64_t id, bool useSharedRdev) noexcept
 {
     std::lock_guard<std::mutex> lock(mutex_);
     GEN_ASSERT_MSG_RETURN(rdev != nullptr && options.sqDepth != 0 && options.rqDepth != 0 &&
@@ -51,7 +58,8 @@ Result DeviceVerbsQueue::Initialize(void *rdev, uint32_t userId, uint32_t logicI
     attrs.qpAttr.cap.max_inline_data = DEVICE_QP_INLINE;
     attrs.cqAttr.sendCqDepth = static_cast<int>(cqDepth);
     attrs.cqAttr.recvCqDepth = static_cast<int>(cqDepth);
-    auto result = HccpApi::RaQpCreateWithAttrs(rdev, &attrs, &qp_);
+    auto result = useSharedRdev ? aicpu_.Create(rdev, attrs, qp_, userId, logicId)
+                                : HccpApi::RaQpCreateWithAttrs(rdev, &attrs, &qp_);
     GEN_ASSERT_MSG_RETURN(result == 0 && qp_ != nullptr, "Create Device QP failed", GEN_DEVICE_ERROR);
     result = HccpApi::RaGetQpAttr(qp_, &attr_);
     GEN_ASSERT_MSG_RETURN(result == 0, "Query Device QP failed", GEN_DEVICE_ERROR);
@@ -72,6 +80,14 @@ Result DeviceVerbsQueue::Export(genetty_link_info_t *info, uint32_t flags) noexc
     link.Gid(attr_.gid);
     link.SqDepth(options_.sqDepth);
     link.RqDepth(options_.rqDepth);
+    if (aicpu_.Active()) {
+        VerbsDrainInfo drain{};
+        auto result = aicpu_.ExportDrain(drain);
+        if (result != GEN_OK) {
+            return result;
+        }
+        link.Drain(drain);
+    }
     return link.Export(info, flags);
 }
 
@@ -87,6 +103,16 @@ Result DeviceVerbsQueue::Import(genetty_link_info_t *info, uint32_t flags) noexc
     }
     GEN_ASSERT_MSG_RETURN(peer.Qpn() != 0 && (peer.Type() == HOST_RDMA_GENETTY || peer.Type() == DEVICE_RDMA_GENETTY),
                           "Invalid Device QP peer", GEN_INVALID_PARAM);
+    if (aicpu_.Active()) {
+        GEN_ASSERT_MSG_RETURN(peer.Drain().length == sizeof(uint32_t),
+                              "AI QP requires a registered peer Drain source, peer qp(" << peer.Qpn() << ")",
+                              GEN_INVALID_PARAM);
+        drain_ = peer.Drain();
+        // A missing peer READ depth keeps the single-READ behavior of older link records.
+        readWindow_ = peer.Type() == HOST_RDMA_GENETTY
+                          ? std::min(A3_RDMA_READ_LIMIT, std::max(1U, peer.MaxDestReadAtomic()))
+                          : 0U;
+    }
     HccpTypicalQp local{};
     HccpTypicalQp remote{};
     local.qpn = attr_.qpn;
@@ -106,6 +132,24 @@ Result DeviceVerbsQueue::Import(genetty_link_info_t *info, uint32_t flags) noexc
         GEN_LOG_ERROR("Connect Device QP failed, qp(" << attr_.qpn << ")");
         return GEN_DEVICE_ERROR;
     }
+    if (attr_.pathMtu == 0 && (peer.Type() == HOST_RDMA_GENETTY || aicpu_.Active())) {
+        const auto *value = std::getenv("MF_OPENDCC_DEVICE_PATH_MTU");
+        const std::string_view configuredMtu = value == nullptr ? "" : value;
+        const auto mtu = std::find(DEVICE_PATH_MTUS.begin(), DEVICE_PATH_MTUS.end(), configuredMtu);
+        const auto pathMtu = static_cast<uint32_t>(mtu - DEVICE_PATH_MTUS.begin()) + 1;
+        if (mtu == DEVICE_PATH_MTUS.end() ||
+            ((peer.Type() == HOST_RDMA_GENETTY || peer.Mtu() != 0) && pathMtu > peer.Mtu())) {
+            failed_ = true;
+            GEN_LOG_ERROR("HCCP did not report path MTU, qp(" << attr_.qpn << "), device(" << logicId_
+                                                              << "), MF_OPENDCC_DEVICE_PATH_MTU(" << configuredMtu
+                                                              << "), peer MTU enum(" << peer.Mtu() << ")");
+            return GEN_INVALID_PARAM;
+        }
+        attr_.pathMtu = static_cast<int>(pathMtu);
+        GEN_LOG_WARN("HCCP did not report path MTU, qp(" << attr_.qpn << "), device(" << logicId_
+                                                         << "), using configured path MTU bytes(" << configuredMtu
+                                                         << ")");
+    }
     connected_ = true;
     return GEN_OK;
 }
@@ -114,14 +158,29 @@ Result DeviceVerbsQueue::Post(genetty_batch_op_data_t *data, uint32_t count,
                               genetty_batch_op_options_t *options) noexcept
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    GEN_ASSERT_MSG_RETURN(data != nullptr && options != nullptr && count == 1 && options->signal == 1 &&
+    GEN_ASSERT_MSG_RETURN(data != nullptr && options != nullptr && count != 0 && options->signal == 1 &&
                               options->kick_db == 1 && (options->op_type == OP_READ || options->op_type == OP_WRITE),
-                          "Device post requires one signaled READ/WRITE with doorbell", GEN_INVALID_PARAM);
+                          "Device post requires a signaled READ/WRITE with doorbell", GEN_INVALID_PARAM);
+    uint32_t limit = aicpu_.Active() ? std::min(A3_RDMA_BATCH_LIMIT, options_.sqDepth - 1) : 1;
+    GEN_ASSERT_MSG_RETURN(count <= limit, "Device batch exceeds the available work queue", GEN_INVALID_PARAM);
     GEN_ASSERT_MSG_RETURN(connected_ && !failed_ && !closing_ && !pending_ && qp_ != nullptr,
                           "Device QP is not ready or has an outstanding request", GEN_POST_FAILED);
-    GEN_ASSERT_MSG_RETURN(data->laddress != nullptr && data->raddress != nullptr && data->lsize != 0 &&
-                              data->lsize <= data->rsize,
-                          "Invalid Device RDMA memory range", GEN_INVALID_PARAM);
+    for (uint32_t i = 0; i < count; ++i) {
+        GEN_ASSERT_MSG_RETURN(data[i].laddress != nullptr && data[i].raddress != nullptr && data[i].lsize != 0 &&
+                                  data[i].lsize <= data[i].rsize,
+                              "Invalid Device RDMA memory range", GEN_INVALID_PARAM);
+    }
+    if (aicpu_.Active()) {
+        auto result = aicpu_.Submit(data, count, options->op_type, drain_, readWindow_);
+        if (result != GEN_OK) {
+            failed_ = true;
+            return GEN_POST_FAILED;
+        }
+        requestId_ = options->usr_ctx;
+        operation_ = options->op_type;
+        pending_ = true;
+        return GEN_OK;
+    }
     if (!tsReady_) {
         auto result = ts_.Initialize(userId_, logicId_);
         if (result != GEN_OK) {
@@ -157,6 +216,22 @@ int32_t DeviceVerbsQueue::Poll(int32_t count, genetty_cq_wc_t *wc) noexcept
     std::lock_guard<std::mutex> lock(mutex_);
     GEN_ASSERT_MSG_RETURN(count > 0 && wc != nullptr, "Invalid Device CQ poll arguments", GEN_INVALID_PARAM);
     GEN_ASSERT_MSG_RETURN(qp_ != nullptr && !closing_, "Device CQ is closed", GEN_NOT_INITIALIZED);
+    if (aicpu_.Active()) {
+        if (!pending_) {
+            return 0;
+        }
+        auto result = aicpu_.Poll();
+        if (result == 0) {
+            return 0;
+        }
+        wc[0].usr_ctx = requestId_;
+        wc[0].genetty_id = id_;
+        wc[0].type = operation_;
+        wc[0].status = result > 0 ? OPS_SUCCESS : OPS_ERROR;
+        pending_ = false;
+        failed_ = result < 0;
+        return 1;
+    }
     HccpLiteWcV2 raw{};
     auto result = HccpApi::RaPollCq(qp_, true, 1, &raw);
     if (result <= 0) {
@@ -182,7 +257,7 @@ Result DeviceVerbsQueue::Destroy() noexcept
     std::lock_guard<std::mutex> lock(mutex_);
     closing_ = true;
     GEN_ASSERT_MSG_RETURN(!destroyFailed_, "Device QP destruction failed after consuming its handle", GEN_DEVICE_ERROR);
-    auto result = ts_.Destroy();
+    auto result = aicpu_.Active() ? aicpu_.Quiesce() : ts_.Destroy();
     if (result != GEN_OK) {
         return result;
     }
@@ -193,6 +268,12 @@ Result DeviceVerbsQueue::Destroy() noexcept
             return GEN_DEVICE_ERROR;
         }
     }
+    if (aicpu_.Active()) {
+        result = aicpu_.Release();
+        if (result != GEN_OK) {
+            return result;
+        }
+    }
     connected_ = false;
     pending_ = false;
     return GEN_OK;
@@ -201,7 +282,7 @@ Result DeviceVerbsQueue::Destroy() noexcept
 bool DeviceVerbsQueue::CleanupPending() noexcept
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return closing_ && (qp_ != nullptr || destroyFailed_);
+    return closing_ && (qp_ != nullptr || destroyFailed_ || aicpu_.Active());
 }
 } // namespace verbs
 } // namespace openDCC

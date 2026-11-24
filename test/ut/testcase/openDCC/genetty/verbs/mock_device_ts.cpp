@@ -95,9 +95,7 @@ int halSqCqFree(uint32_t, halSqCqFreeInfo *)
 }
 int halSqCqQuery(uint32_t, halSqCqQueryInfo *info)
 {
-    if (info->prop == DRV_SQCQ_PROP_SQ_DEPTH) {
-        info->value[0] = MOCK_DEPTH;
-    } else if (info->prop == DRV_SQCQ_PROP_SQ_TAIL) {
+    if (info->prop == DRV_SQCQ_PROP_SQ_TAIL) {
         info->value[0] = tail;
     } else if (info->prop == DRV_SQCQ_PROP_SQ_HEAD) {
         info->value[0] = head;

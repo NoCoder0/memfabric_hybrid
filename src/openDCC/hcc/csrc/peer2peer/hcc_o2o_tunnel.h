@@ -28,7 +28,8 @@ struct HccRequest {
     size_t index = 0;
     uint64_t offset = 0;
     uint64_t completion = 0;
-    uint32_t postedSize = 0;
+    size_t nextIndex = 0;
+    uint64_t nextOffset = 0;
     Result result = HCC_BUSY;
     bool posted = false;
 };
@@ -36,7 +37,7 @@ struct HccRequest {
 class HccO2OTunnel final : public HccTunnel {
 public:
     explicit HccO2OTunnel(HccO2OCommunicator *owner) : owner_(owner) {}
-    Result Initialize(genetty_context_t context, const hcc_tunnel_options_t &options);
+    Result Initialize(genetty_context_t context, const hcc_tunnel_options_t &options, bool batchDeviceOps);
     Result Close();
     Result Quiesce();
     char *GetUrl() noexcept override
@@ -62,6 +63,7 @@ private:
     genetty_t qp_ = nullptr;
     HccRequest *request_ = nullptr;
     uint64_t nextId_ = 0;
+    uint32_t batchLimit_ = 1;
     bool ready_ = false;
     bool stopped_ = false;
 };

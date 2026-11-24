@@ -15,6 +15,7 @@
 #endif
 #include "hybm_rdma_aicpu.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <initializer_list>
 #include <dlfcn.h>
@@ -30,6 +31,10 @@ using ock::mf::aicpu::HYBM_DRV_SQCQ_PROP_SQ_HEAD;
 using ock::mf::aicpu::HYBM_DRV_SQCQ_PROP_SQ_TAIL;
 using ock::mf::aicpu::HYBM_RDMA_AICPU_ABI_VERSION;
 using ock::mf::aicpu::HYBM_RDMA_OP_READ;
+using ock::mf::aicpu::HYBM_RDMA_READ_WINDOW_MASK;
+using ock::mf::aicpu::HYBM_RDMA_READ_WINDOW_SHIFT;
+using ock::mf::aicpu::HYBM_RDMA_SERIAL_READ_FLAG;
+using ock::mf::aicpu::HYBM_RDMA_SIGNAL_NOTIFY_ONLY_FLAG;
 using ock::mf::aicpu::HYBM_RT_STARS_DEFAULT_KERNEL_CREDIT;
 using ock::mf::aicpu::HYBM_RT_STARS_SQE_INT_DIR_NO;
 using ock::mf::aicpu::HYBM_RT_STARS_SQE_SIZE;
@@ -590,6 +595,10 @@ int32_t PostDataWqes(const RdmaAicpuParam &param, const WqeCtx &ctx, uint32_t to
                      bool fenceFirst = false)
 {
     WqeBuf buf{};
+    const bool fencedReads = ctx.opcode == HYBM_RDMA_OP_READ && (param.flags & HYBM_RDMA_SERIAL_READ_FLAG) != 0U;
+    const bool signalData = (param.flags & HYBM_RDMA_SIGNAL_NOTIFY_ONLY_FLAG) == 0U;
+    const uint32_t readWindow =
+        std::max(1U, (param.flags >> HYBM_RDMA_READ_WINDOW_SHIFT) & HYBM_RDMA_READ_WINDOW_MASK);
     for (uint32_t i = 0U; i < total; ++i) {
         const uint64_t len = WqeLength(param, i);
         if (len == 0U) {
@@ -603,13 +612,13 @@ int32_t PostDataWqes(const RdmaAicpuParam &param, const WqeCtx &ctx, uint32_t to
         GetWqeSeg(param, i, seg);
 
         WrExpRsp rsp{};
-        uint32_t sendFlags = IBV_SEND_SIGNALED;
+        uint32_t sendFlags = signalData ? IBV_SEND_SIGNALED : 0U;
         if ((param.flags & HYBM_RDMA_SPARSE_FLAG) != 0U) {
             const bool completeBatch =
                 (ring.posted + 1U) % MID_RING_WQE_COUNT == 0U || (!finalBatch && i + 1U == total);
             sendFlags = completeBatch ? IBV_SEND_SIGNALED | IBV_SEND_FENCE : 0U;
         }
-        if (fenceFirst && i == 0U) {
+        if ((fencedReads && i % readWindow == 0U) || (fenceFirst && i == 0U)) {
             sendFlags |= IBV_SEND_FENCE;
         }
         int32_t ret = PostWqeWithRetry(ctx, seg, param.wrId + i, sendFlags, buf, rsp, ring);

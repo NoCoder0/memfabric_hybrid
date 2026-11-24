@@ -27,6 +27,8 @@ ADD_UNIT_TEST(test_openDCC
                         ${PROJECT_OPENDCC_SRC_BASE}/genetty/csrc
                         ${PROJECT_OPENDCC_SRC_BASE}/genetty/csrc/under_api
                         ${PROJECT_OPENDCC_SRC_BASE}/genetty/include
+                        ${PROJECT_SOURCE_DIR}/src/hybm/csrc/under_api
+                        ${PROJECT_SOURCE_DIR}/src/hybm/ops/hybm_kernel
         LINK_LIBRARIES ${TEST_DEPEND_LIBS} opendcc_mock_hal ${CMAKE_DL_LIBS}
         BUILD_FLAGS -fpermissive --coverage
 )

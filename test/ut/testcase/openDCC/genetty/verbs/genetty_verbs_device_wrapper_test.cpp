@@ -1076,6 +1076,7 @@ struct QueueMockState {
     HccpTypicalQp remote{};
     int createResult = 0;
     int queryResult = 0;
+    int pathMtu = TEST_MTU;
     int modifyResult = 0;
     int sendResult = 0;
     int pollResult = 1;
@@ -1106,7 +1107,7 @@ void InstallQueueMocks()
     HccpApi::RaGetQpAttr_ptr = [](void *, HccpQpAttr *attr) {
         attr->qpn = TEST_QPN;
         attr->psn = TEST_PSN;
-        attr->pathMtu = TEST_MTU;
+        attr->pathMtu = queueState.pathMtu;
         uint64_t vendor = 0x1122334455667788ULL;
         std::memcpy(reinterpret_cast<char *>(attr) + 40, &vendor, sizeof(vendor));
         std::memset(reinterpret_cast<char *>(attr) + 48, 0x5a, 64);
@@ -1242,6 +1243,25 @@ TEST_F(DeviceQueueTest, QueryFailureDestroysPartiallyCreatedQp)
     EXPECT_EQ(qp_, nullptr);
     EXPECT_EQ(queueState.destroyCalls, 1);
     EXPECT_EQ(queueState.live, 0);
+}
+
+TEST_F(DeviceQueueTest, ExportsConfiguredPathMtuWhenHccpLeavesItUnset)
+{
+    queueState.pathMtu = 0;
+    constexpr auto name = "MF_OPENDCC_DEVICE_PATH_MTU";
+    const auto *original = std::getenv(name);
+    const std::string saved = original == nullptr ? "" : original;
+    const bool wasSet = original != nullptr;
+    ASSERT_EQ(setenv(name, "2048", 1), 0);
+    ConnectQp();
+    EXPECT_EQ(wasSet ? setenv(name, saved.c_str(), 1) : unsetenv(name), 0);
+    ASSERT_NE(qp_, nullptr);
+    genetty_link_info_t info{};
+    ASSERT_EQ(genetty_export(qp_, 0, &info), GEN_OK);
+    VerbsLinkInfo link;
+    EXPECT_EQ(link.Import(&info, 0), GEN_OK);
+    genetty_link_info_free(&info);
+    EXPECT_EQ(link.Mtu(), TEST_MTU);
 }
 
 TEST_F(DeviceQueueTest, CreateFailureDoesNotPublishQp)

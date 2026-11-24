@@ -53,6 +53,12 @@ Result DecodeGid(const std::string &text, uint32_t qpn, uint8_t *gid) noexcept
 }
 } // namespace
 
+bool UseSharedA3Rdev() noexcept
+{
+    const auto *setting = std::getenv("MF_OPENDCC_A3_SHARED_RDEV");
+    return setting != nullptr && std::strcmp(setting, "1") == 0;
+}
+
 Result VerbsLinkInfo::Export(genetty_link_info_t *info, uint32_t flags) noexcept
 {
     /* step1: check the parameters */
@@ -116,6 +122,20 @@ Result VerbsLinkInfo::Export(genetty_link_info_t *info, uint32_t flags) noexcept
     if (writer.Put(VERBS_INFO_QP_PSN, std::to_string(psn_)) != GEN_OK ||
         writer.Put(VERBS_INFO_QP_MTU, std::to_string(mtu_)) != GEN_OK) {
         GEN_LOG_ERROR("Export PSN/MTU failed");
+        return GEN_INVALID_PARAM;
+    }
+
+    if (drain_.length != 0 &&
+        (writer.Put(VERBS_INFO_DRAIN_ADDR, std::to_string(drain_.address)) != GEN_OK ||
+         writer.Put(VERBS_INFO_DRAIN_LEN, std::to_string(drain_.length)) != GEN_OK ||
+         writer.Put(VERBS_INFO_DRAIN_RKEY, std::to_string(drain_.rkey)) != GEN_OK)) {
+        GEN_LOG_ERROR("Export Drain source failed, qp(" << qpn_ << "), " << writer.LastError());
+        return GEN_INVALID_PARAM;
+    }
+
+    if (maxDestReadAtomic_ != 0 &&
+        writer.Put(VERBS_INFO_QP_MAX_DEST_RD_ATOMIC, std::to_string(maxDestReadAtomic_)) != GEN_OK) {
+        GEN_LOG_ERROR("Export RDMA READ depth failed, qp(" << qpn_ << "), " << writer.LastError());
         return GEN_INVALID_PARAM;
     }
 
@@ -210,7 +230,30 @@ Result VerbsLinkInfo::Import(genetty_link_info_t *info, uint32_t flags) noexcept
         return GEN_INVALID_PARAM;
     }
 
+    VerbsDrainInfo drain{};
+    if (reader.Contains(VERBS_INFO_DRAIN_ADDR) || reader.Contains(VERBS_INFO_DRAIN_LEN) ||
+        reader.Contains(VERBS_INFO_DRAIN_RKEY)) {
+        GEN_ASSERT_MSG_RETURN((type == HOST_RDMA_GENETTY || type == DEVICE_RDMA_GENETTY) &&
+                                  reader.GetUInt64(VERBS_INFO_DRAIN_ADDR, drain.address) == GEN_OK &&
+                                  reader.GetUInt32(VERBS_INFO_DRAIN_LEN, drain.length) == GEN_OK &&
+                                  reader.GetUInt32(VERBS_INFO_DRAIN_RKEY, drain.rkey) == GEN_OK &&
+                                  drain.length == sizeof(uint32_t) && drain.address != 0 &&
+                                  drain.address <= UINT64_MAX - drain.length,
+                              "Invalid peer Drain source, qp(" << qpn << "), " << reader.LastError(),
+                              GEN_INVALID_PARAM);
+    }
+
+    uint32_t maxDestReadAtomic = 0;
+    if (reader.Contains(VERBS_INFO_QP_MAX_DEST_RD_ATOMIC)) {
+        GEN_ASSERT_MSG_RETURN(reader.GetUInt32(VERBS_INFO_QP_MAX_DEST_RD_ATOMIC, maxDestReadAtomic) == GEN_OK &&
+                                  maxDestReadAtomic != 0 && maxDestReadAtomic <= UINT8_MAX,
+                              "Invalid peer RDMA READ depth, qp(" << qpn << "), " << reader.LastError(),
+                              GEN_INVALID_PARAM);
+    }
+
     /* step5: assign the member variables only when all of them are valid */
+    Drain(drain);
+    MaxDestReadAtomic(maxDestReadAtomic);
     Version(version);
     Type(static_cast<genetty_type_t>(type));
     Vendor(static_cast<VendorType>(vendor));

@@ -39,6 +39,7 @@ public:
 private:
     std::mutex mutex_;
     genetty_context_t context_ = nullptr;
+    bool batchDeviceOps_ = false;
     std::map<uint64_t, std::shared_ptr<HccMemory>> memories_;
     std::map<hcc_tunnel_t, HccTunnelPtr> tunnels_;
 };

@@ -42,6 +42,7 @@ public:
     ~KVReader() noexcept = default;
 
     Result Deserialize() noexcept;
+    bool Contains(const std::string &key) const noexcept { return kv_.count(key) != 0; }
     const std::string &LastError() const noexcept;
 
     Result GetInt16(const std::string &key, int16_t &value) noexcept;
