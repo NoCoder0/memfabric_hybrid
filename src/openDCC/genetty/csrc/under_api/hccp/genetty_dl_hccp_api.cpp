@@ -28,6 +28,7 @@ DL_API_DEFINE(HccpApi, RaInit);
 DL_API_DEFINE(HccpApi, RaDeinit);
 DL_API_DEFINE(HccpApi, RaRdevInitV2);
 DL_API_DEFINE(HccpApi, RaRdevDeinit);
+DL_API_DEFINE(HccpApi, RaRdevGetHandle);
 DL_API_DEFINE(HccpApi, RaGetIfNum);
 DL_API_DEFINE(HccpApi, RaGetIfAddrs);
 
@@ -59,6 +60,11 @@ Result HccpApi::Load() noexcept
 
 Result HccpApi::LoadInner(void *handle) noexcept
 {
+    RaRdevGetHandle_ptr = reinterpret_cast<RaRdevGetHandle_api>(dlsym(handle, "ra_rdev_get_handle"));
+    if (RaRdevGetHandle_ptr == nullptr) {
+        RaRdevGetHandle_ptr = reinterpret_cast<RaRdevGetHandle_api>(dlsym(handle, "RaRdevGetHandle"));
+    }
+
     RaInit_ptr = reinterpret_cast<RaInit_api>(dlsym(handle, "ra_init"));
     if (RaInit_ptr == nullptr) {
         RaInit_ptr = reinterpret_cast<RaInit_api>(dlsym(handle, "RaInit"));
@@ -196,6 +202,7 @@ void HccpApi::UnLoadInner() noexcept
     DL_API_SET_NULL(RaDeinit);
     DL_API_SET_NULL(RaRdevInitV2);
     DL_API_SET_NULL(RaRdevDeinit);
+    DL_API_SET_NULL(RaRdevGetHandle);
     DL_API_SET_NULL(RaGetIfNum);
     DL_API_SET_NULL(RaGetIfAddrs);
 }

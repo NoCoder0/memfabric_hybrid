@@ -558,7 +558,8 @@ void RdmaTransportManager::BuildTable(std::string &str, std::string &ip, uint32_
 bool RdmaTransportManager::GetRdmaHandleAfterInitHccl(uint32_t device, in_addr &deviceIp, void *&rdmaHandle)
 {
     BM_LOG_TRACE("hccl has inited, try create one hccl group.");
-    int32_t ret;
+    auto ret = DlHcclApi::LoadLibrary();
+    BM_VALIDATE_RETURN(ret == BM_OK, "Load HCCL APIs for legacy RDMA initialization failed, ret:" << ret, false);
     std::string ip = DescribeIPv4(deviceIp);
 
     std::string table;

@@ -104,7 +104,9 @@ private:
 
 private:
     void *rdmaHandle_ = nullptr;             /* HCCP RDMA device handle */
-    void *rdmaLease_ = nullptr;
+    bool rdevOwned_ = false;
+    bool useAicpu_ = false;
+    in_addr deviceAddress_{};
     bool tsdOpened_ = false;                 /* TSD open state of this context */
     bool raInitialized_ = false;             /* RA initialization state of this context */
     uint32_t userDeviceId_ = UINT32_MAX;     /* user device id used by ACL and TSD */

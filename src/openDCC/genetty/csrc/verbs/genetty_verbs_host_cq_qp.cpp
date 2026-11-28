@@ -246,7 +246,7 @@ Result VerbsHostQp::Initialize(const GenettyOptions &options) noexcept
         qp_->SetGid(hostCq->gid_);
     }
 
-    if (UseSharedA3Rdev()) {
+    if (UseDeviceAicpu()) {
         drain_.reset(new(std::nothrow) DrainSource());
         if (drain_ == nullptr) {
             GEN_LOG_ERROR("Allocate CX7 Drain source failed");

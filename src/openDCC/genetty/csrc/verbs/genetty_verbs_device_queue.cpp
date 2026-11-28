@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <cstring>
 #include <string_view>
 
 namespace ock {
@@ -35,7 +36,7 @@ constexpr int DEVICE_WC_READ = 2;
 } // namespace
 
 Result DeviceVerbsQueue::Initialize(void *rdev, uint32_t userId, uint32_t logicId, const GenettyOptions &options,
-                                    uint32_t cqDepth, uint64_t id, bool useSharedRdev) noexcept
+                                    uint32_t cqDepth, uint64_t id, bool useAicpu, const in_addr *expectedIp) noexcept
 {
     std::lock_guard<std::mutex> lock(mutex_);
     GEN_ASSERT_MSG_RETURN(rdev != nullptr && options.sqDepth != 0 && options.rqDepth != 0 &&
@@ -58,11 +59,21 @@ Result DeviceVerbsQueue::Initialize(void *rdev, uint32_t userId, uint32_t logicI
     attrs.qpAttr.cap.max_inline_data = DEVICE_QP_INLINE;
     attrs.cqAttr.sendCqDepth = static_cast<int>(cqDepth);
     attrs.cqAttr.recvCqDepth = static_cast<int>(cqDepth);
-    auto result = useSharedRdev ? aicpu_.Create(rdev, attrs, qp_, userId, logicId)
-                                : HccpApi::RaQpCreateWithAttrs(rdev, &attrs, &qp_);
+    auto result = useAicpu ? aicpu_.Create(rdev, attrs, qp_, userId, logicId)
+                          : HccpApi::RaQpCreateWithAttrs(rdev, &attrs, &qp_);
     GEN_ASSERT_MSG_RETURN(result == 0 && qp_ != nullptr, "Create Device QP failed", GEN_DEVICE_ERROR);
     result = HccpApi::RaGetQpAttr(qp_, &attr_);
     GEN_ASSERT_MSG_RETURN(result == 0, "Query Device QP failed", GEN_DEVICE_ERROR);
+    if (expectedIp != nullptr) {
+        std::array<uint8_t, ROCE_GID_LEN> expectedGid{};
+        expectedGid[10] = expectedGid[11] = 0xff;
+        std::memcpy(expectedGid.data() + ROCE_GID_LEN - sizeof(expectedIp->s_addr), &expectedIp->s_addr,
+                    sizeof(expectedIp->s_addr));
+        GEN_ASSERT_MSG_RETURN(std::memcmp(attr_.gid, expectedGid.data(), expectedGid.size()) == 0,
+                              "Borrowed Rdev GID does not match requested IPv4, device(" << logicId << "), qp("
+                                  << attr_.qpn << "), IPv4 in network byte order(" << expectedIp->s_addr << ")",
+                              GEN_DEVICE_ERROR);
+    }
     return GEN_OK;
 }
 

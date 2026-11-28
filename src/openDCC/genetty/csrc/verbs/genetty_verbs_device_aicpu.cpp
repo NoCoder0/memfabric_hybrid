@@ -13,7 +13,6 @@
 
 #include <array>
 
-#include <arpa/inet.h>
 #include <chrono>
 #include <cstdlib>
 #include <dlfcn.h>
@@ -57,20 +56,6 @@ public:
 
 private:
     void *handle_;
-};
-
-struct RdevApi {
-    using Acquire = int (*)(uint32_t, const char *, char *, uint32_t, void **, void **);
-    using Release = int (*)(void **);
-    Library library{"libhcomm.so"};
-    Acquire acquire = library.Symbol<Acquire>("HcommDeviceRdmaAcquire");
-    Release release = library.Symbol<Release>("HcommDeviceRdmaRelease");
-
-    static const RdevApi &Get() noexcept
-    {
-        static const RdevApi api;
-        return api;
-    }
 };
 
 struct AicpuApi {
@@ -135,30 +120,6 @@ Result SdkStatus(int status, const char *operation) noexcept
     return GEN_DEVICE_ERROR;
 }
 } // namespace
-
-Result AcquireSharedDeviceRdev(uint32_t phyId, std::string &ip, void *&rdev, void *&lease) noexcept
-{
-    const auto &api = RdevApi::Get();
-    GEN_ASSERT_MSG_RETURN(api.acquire && api.release, "The shared A3 Rdev SDK interfaces are unavailable",
-                          GEN_LOAD_LIBRARY_FAILED);
-    char resolved[INET_ADDRSTRLEN]{};
-    auto status = api.acquire(phyId, ip.c_str(), resolved, sizeof(resolved), &rdev, &lease);
-    GEN_ASSERT_MSG_RETURN(status == 0 && rdev != nullptr && lease != nullptr,
-                          "Acquire shared Rdev failed, phyId(" << phyId << "), address(" << ip << "), ret(" << status
-                                                               << ")",
-                          GEN_DEVICE_ERROR);
-    ip = resolved;
-    return GEN_OK;
-}
-
-Result ReleaseSharedDeviceRdev(void *&rdev, void *&lease) noexcept
-{
-    auto status = RdevApi::Get().release(&lease);
-    if (lease == nullptr) {
-        rdev = nullptr;
-    }
-    return SdkStatus(status, "Release shared A3 Rdev");
-}
 
 Result DeviceAicpuTransfer::Create(void *rdev, HccpQpExtAttrs &attrs, void *&qp, uint32_t userId,
                                    uint32_t logicId) noexcept

@@ -42,6 +42,7 @@ struct VerbsDrainInfo {
 };
 
 bool UseSharedA3Rdev() noexcept;
+bool UseDeviceAicpu() noexcept;
 
 class VerbsLinkInfo final : public LinkInfo {
 public:

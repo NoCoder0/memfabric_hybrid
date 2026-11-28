@@ -13,6 +13,7 @@
 #define MF_GENETTY_DL_HCCP_API_H
 
 #include <netinet/in.h>
+#include <cerrno>
 
 #include "under_api/genetty_dl_api.h"
 #include "genetty_hccp_queue_types.h"
@@ -87,6 +88,7 @@ using RaInit_api = int (*)(HccpRaInitConfig *config);
 using RaDeinit_api = int (*)(HccpRaInitConfig *config);
 using RaRdevInitV2_api = int (*)(HccpRdevInitInfo initInfo, HccpRdev rdevInfo, void **rdmaHandle);
 using RaRdevDeinit_api = int (*)(void *rdmaHandle, uint32_t notifyType);
+using RaRdevGetHandle_api = int (*)(uint32_t phyId, void **rdmaHandle);
 using RaGetIfNum_api = int (*)(HccpRaGetIfAttr *config, uint32_t *num);
 using RaGetIfAddrs_api = int (*)(HccpRaGetIfAttr *config, HccpInterfaceInfo infos[], uint32_t *num);
 
@@ -139,6 +141,21 @@ public:
                                                              << "), notifyType(" << initInfo.notifyType << ")",
                               result);
         return result;
+    }
+
+    // This query does not retain the Rdev or its RA/TSD resources.
+    static Result RaRdevGetHandle(uint32_t phyId, void *&rdmaHandle)
+    {
+        GEN_ASSERT_MSG_RETURN(RaRdevGetHandle_ptr != nullptr, "RA rdev query API is not loaded", GEN_NOT_INITIALIZED);
+        rdmaHandle = nullptr;
+        auto result = RaRdevGetHandle_ptr(phyId, &rdmaHandle);
+        if (result == -ENODEV) {
+            return GEN_NOT_FOUND;
+        }
+        GEN_ASSERT_MSG_RETURN(result == 0 && rdmaHandle != nullptr,
+                              "RaRdevGetHandle failed, result(" << result << "), phyId(" << phyId << ")",
+                              GEN_DEVICE_ERROR);
+        return GEN_OK;
     }
 
     static int RaGetIfNum(const HccpRaGetIfAttr &config, uint32_t &num)
@@ -271,6 +288,7 @@ private:
     DL_API_DECLARE(RaDeinit);
     DL_API_DECLARE(RaRdevInitV2);
     DL_API_DECLARE(RaRdevDeinit);
+    DL_API_DECLARE(RaRdevGetHandle);
     DL_API_DECLARE(RaGetIfNum);
     DL_API_DECLARE(RaGetIfAddrs);
 

@@ -20,9 +20,6 @@ inline constexpr uint32_t A3_RDMA_BATCH_LIMIT = 255;
 // The frozen SDK modes support at least 16 outstanding READs.
 inline constexpr uint32_t A3_RDMA_READ_LIMIT = 16;
 
-Result AcquireSharedDeviceRdev(uint32_t phyId, std::string &ip, void *&rdev, void *&lease) noexcept;
-Result ReleaseSharedDeviceRdev(void *&rdev, void *&lease) noexcept;
-
 class DeviceAicpuTransfer {
 public:
     Result Create(void *rdev, HccpQpExtAttrs &attrs, void *&qp, uint32_t userId, uint32_t logicId) noexcept;

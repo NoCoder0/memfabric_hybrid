@@ -59,6 +59,12 @@ bool UseSharedA3Rdev() noexcept
     return setting != nullptr && std::strcmp(setting, "1") == 0;
 }
 
+bool UseDeviceAicpu() noexcept
+{
+    const auto *setting = std::getenv("MF_OPENDCC_DEVICE_AICPU");
+    return UseSharedA3Rdev() || (setting != nullptr && std::strcmp(setting, "1") == 0);
+}
+
 Result VerbsLinkInfo::Export(genetty_link_info_t *info, uint32_t flags) noexcept
 {
     /* step1: check the parameters */

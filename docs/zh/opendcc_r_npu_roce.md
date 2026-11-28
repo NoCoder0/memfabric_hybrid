@@ -9,6 +9,40 @@ MemCache 接口基线为 master `eab3f0d42e5cce8084337755ceea8f90998170fd`，不
 Host DRAM 是远端缓存的最终存放位置；A3 不分配本机 DRAM swap，不复制 KV 到本机临时区。
 本次只验收 128K、256K 两个序列档位；代码与模拟测试通过不代表硬件、业务正确性或性能已经通过。
 
+## 2026-11-28：移除 openDCC 的 HCOMM 依赖（仅代码修改，未测试）
+
+当前实现删除了 openDCC 对 `libhcomm.so` 和定制 `HcommDeviceRdmaAcquire/Release` 的动态加载。
+Rdev 直接通过 `libra.so` 的 HCCP/RA 接口创建或查询；AI QP、AICPU 提交、FENCE/Drain、
+Notify/Event 完成确认和 HBM 直达流程保留。MF 启用 openDCC 时也跳过公共初始化中原有的
+HCCL/HCOMM 预加载；同进程若另行使用旧 RDMA 后端，其 HCCL 兜底在实际需要时加载。
+openDCC 关闭时沿用原初始化流程。模型自身使用 HCCL 所加载的库不属于 openDCC 的依赖。
+
+资源所有权与 AICPU 数据路径分别配置，所有配置均须在进程初始化前设置，不支持热切换：
+
+| 配置 | 行为与约束 |
+| --- | --- |
+| `MF_OPENDCC_DEVICE_AICPU=1`、`MF_OPENDCC_A3_SHARED_RDEV=0` | 独立 AICPU 路径：openDCC 自行打开 TSD、初始化 RA 并创建 Rdev，最后释放自己拥有的资源；仅用于没有其他组件管理同卡 RA/Rdev 的进程 |
+| `MF_OPENDCC_A3_SHARED_RDEV=1` | 借用已有 RA Rdev，并启用 AICPU；此开关不再获取 HCOMM lease，也不再创建缺失的共享资源。外部所有者必须先创建 Rdev，并在 openDCC 全部请求、QP、MR 和通知资源清理完成后才能销毁 Rdev/RA/TSD |
+| 两个开关都未设置或为 `0` | 保持既有 Host 提交/轮询路径；不作为 HCCL 共存方案 |
+
+`MF_OPENDCC_A3_SHARED_RDEV=1` 优先保证使用 AICPU，即使 `MF_OPENDCC_DEVICE_AICPU=0` 也不会退回
+Host CQ 轮询。独立运行时 A3 和 CX7 两端均设置 `MF_OPENDCC_DEVICE_AICPU=1`，保证 Host 导出
+Drain 控制 MR；借用模式也可沿用旧的两端 `MF_OPENDCC_A3_SHARED_RDEV=1` 配置。
+
+独立 AICPU 模式发现同卡已经有 Rdev 时拒绝重复初始化。借用模式找不到 Rdev 时直接报错，
+不调用 HCCL 创建占位通信域，不回退为自建 Rdev。查询仅按物理卡返回缓存句柄，不提供资源引用；
+创建 QP 后以实际 GID 核对期望 IPv4，地址不符时关闭本次 QP 并报错。
+借用模式不调用 `RaRdevDeinit/RaDeinit/TsdClose`；自身资源清理失败时仍保留原来的待清理状态，
+外部所有者也必须继续保留网络资源。独立模式按 QP/MR、Rdev、RA、TSD 的顺序释放。
+
+本次不承诺任意初始化/销毁顺序的 HCCL 共存；独立模式运行期间不能另行启动同卡 HCCL 网络管理。
+若需要 HCCL 先销毁后 openDCC 仍运行，须另行解决 RA/TSD 层的共同生命周期，不能以本地引用计数替代。
+当前批容量 255、队列 256、READ 分组、peer 错峰开关和设备内核保持原样。
+
+按用户要求，本次未编译、未运行 UT、未执行真机或性能测试。CANN 9.3 的实际接口导出、ABI、
+独立初始化和上述受限共存流程均待验证；下文共享 Rdev 的历史验收来自定制 HCOMM 版本，
+不能作为本次移除依赖后的验证结果。
+
 ## 1. 接口和职责
 
 ```text
@@ -390,7 +424,9 @@ hcomm 对照入口（相对 hcomm 仓根目录）：
 
 
 
-## 9. A3 与鲲鹏 CX7 的共享 Rdev 实施
+## 9. A3 与鲲鹏 CX7 的共享 Rdev 实施（历史定制 HCOMM 版本）
+
+本节保留原测试实现与证据；当前代码已移除这一依赖，配置与验证状态以文首 2026-11-28 更新为准。
 
 在冻结的 hcomm `f7986e1c` 上提供 `HcommDeviceRdmaAcquire` 和
 `HcommDeviceRdmaRelease`。接口通过同一个 `NetworkManager` 持有 A3 网络引用，并按

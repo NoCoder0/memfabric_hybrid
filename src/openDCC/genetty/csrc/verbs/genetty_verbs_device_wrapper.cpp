@@ -87,12 +87,40 @@ Result DeviceRdmaContext::InitializeApis() noexcept
 Result DeviceRdmaContext::Initialize(uint32_t userDeviceId, const std::string &deviceIp) noexcept
 {
     deviceIp_ = deviceIp;
+    useAicpu_ = UseDeviceAicpu();
     auto result = SelectDevice(userDeviceId);
     if (result != GEN_OK) {
         return result;
     }
-    if (UseSharedA3Rdev()) {
-        return AcquireSharedDeviceRdev(physicalDeviceId_, deviceIp_, rdmaHandle_, rdmaLease_);
+    if (useAicpu_) {
+        void *existing = nullptr;
+        result = HccpApi::RaRdevGetHandle(physicalDeviceId_, existing);
+        if (UseSharedA3Rdev()) {
+            GEN_ASSERT_MSG_RETURN(result == GEN_OK,
+                                  "Borrow RA Rdev failed, phyId(" << physicalDeviceId_ << "), result(" << result
+                                      << "); the external owner must initialize the Rdev before openDCC",
+                                  result);
+            rdmaHandle_ = existing;
+            if (deviceIp_.empty()) {
+                result = QueryDeviceIp();
+                if (result != GEN_OK) {
+                    return result;
+                }
+            }
+            GEN_ASSERT_MSG_RETURN(inet_pton(AF_INET, deviceIp_.c_str(), &deviceAddress_) == 1,
+                                  "Invalid borrowed device RDMA IPv4 address(" << deviceIp_ << ")",
+                                  GEN_INVALID_PARAM);
+            GEN_LOG_INFO("Borrowed RA Rdev, phyId(" << physicalDeviceId_ << "), ip(" << deviceIp_
+                         << "); external owner must retain Rdev/RA/TSD until openDCC cleanup finishes");
+            return GEN_OK;
+        }
+        GEN_ASSERT_MSG_RETURN(result != GEN_OK,
+                              "RA Rdev already exists, phyId(" << physicalDeviceId_
+                                  << "); use MF_OPENDCC_A3_SHARED_RDEV=1 with an external lifetime owner",
+                              GEN_DEVICE_ERROR);
+        if (result != GEN_NOT_FOUND) {
+            return result;
+        }
     }
     result = OpenTsd();
     if (result != GEN_OK) {
@@ -128,7 +156,7 @@ Result DeviceRdmaContext::CreateQueue(const GenettyOptions &options, uint32_t cq
     /* Retain the owner before acquiring hardware resources, including partial initialization. */
     queues_[queue.Get()] = queue;
     auto result = queue->Initialize(rdmaHandle_, userDeviceId_, logicDeviceId_, options, cqDepth, id,
-                                    rdmaLease_ != nullptr);
+                                    useAicpu_, rdevOwned_ ? nullptr : &deviceAddress_);
     if (result != GEN_OK) {
         if (queue->Destroy() == GEN_OK) {
             queues_.erase(queue.Get());
@@ -246,8 +274,10 @@ void DeviceRdmaContext::KeepPendingCleanup() noexcept
                              "Cleanup owner is null, userDeviceId(" << userDeviceId_ << ")");
     auto pending = cleanupContext_.release();
     pending->rdmaHandle_ = rdmaHandle_;
-    pending->rdmaLease_ = rdmaLease_;
-    rdmaLease_ = nullptr;
+    pending->rdevOwned_ = rdevOwned_;
+    pending->useAicpu_ = useAicpu_;
+    pending->deviceAddress_ = deviceAddress_;
+    rdevOwned_ = false;
     pending->raInitialized_ = raInitialized_;
     pending->tsdOpened_ = tsdOpened_;
     pending->userDeviceId_ = userDeviceId_;
@@ -421,7 +451,7 @@ Result DeviceRdmaContext::InitRa() noexcept
     config.phyId = physicalDeviceId_;
     config.nicPosition = HCCP_NETWORK_OFFLINE;
     config.hdcType = HCCP_HDC_TYPE_RDMA;
-    config.enableHdcAsync = false;
+    config.enableHdcAsync = useAicpu_;
 
     auto result = HccpApi::RaInit(config);
     GEN_ASSERT_MSG_RETURN(result == 0,
@@ -442,7 +472,7 @@ Result DeviceRdmaContext::DeinitRa() noexcept
     config.phyId = physicalDeviceId_;
     config.nicPosition = HCCP_NETWORK_OFFLINE;
     config.hdcType = HCCP_HDC_TYPE_RDMA;
-    config.enableHdcAsync = false;
+    config.enableHdcAsync = useAicpu_;
 
     auto result = HccpApi::RaDeinit(config);
     GEN_ASSERT_MSG_RETURN(result == 0,
@@ -471,8 +501,8 @@ Result DeviceRdmaContext::OpenRdmaDevice() noexcept
     info.mode = HCCP_NETWORK_OFFLINE;
     info.notifyType = HCCP_NOTIFY;
     info.enabled2mbLite = true;
-    /* Poll CQ explicitly; prevent the background thread from consuming completions. */
-    info.disabledLiteThread = true;
+    /* Only the legacy Host-polling path owns the CQ consumer. */
+    info.disabledLiteThread = !useAicpu_;
 
     void *rdmaHandle = nullptr;
     auto result = HccpApi::RaRdevInitV2(info, rdev, rdmaHandle);
@@ -482,20 +512,25 @@ Result DeviceRdmaContext::OpenRdmaDevice() noexcept
                           GEN_DEVICE_ERROR);
 
     rdmaHandle_ = rdmaHandle;
+    rdevOwned_ = true;
     return GEN_OK;
 }
 
 Result DeviceRdmaContext::CloseRdmaDevice() noexcept
 {
-    if (rdmaLease_ != nullptr) {
-        return ReleaseSharedDeviceRdev(rdmaHandle_, rdmaLease_);
-    }
     if (rdmaHandle_ == nullptr) {
+        return GEN_OK;
+    }
+    if (!rdevOwned_) {
+        rdmaHandle_ = nullptr;
         return GEN_OK;
     }
 
     auto handle = rdmaHandle_;
     auto result = HccpApi::RaRdevDeinit(rdmaHandle_, HCCP_NOTIFY);
+    if (rdmaHandle_ == nullptr) {
+        rdevOwned_ = false;
+    }
     GEN_ASSERT_MSG_RETURN(result == 0,
                           "Close RDMA device failed, result(" << result << "), phyId(" << physicalDeviceId_ << "), ip("
                                                               << deviceIp_ << "), rdmaHandle(" << handle << ")",

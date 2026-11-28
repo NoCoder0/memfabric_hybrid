@@ -18,7 +18,7 @@ namespace openDCC {
 Result HccO2OCommunicator::Initialize(const hcc_options_t &options)
 {
     if (options.provider == DEVICE_RDMA_GENETTY) {
-        batchDeviceOps_ = verbs::UseSharedA3Rdev();
+        batchDeviceOps_ = verbs::UseDeviceAicpu();
         context_ = genetty_context_get_by_id(options.provider, options.logic_device_id, 0);
     } else {
         context_ = genetty_context_get_by_ip(options.provider, const_cast<char *>(options.ip), 0);

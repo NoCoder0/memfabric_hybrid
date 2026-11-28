@@ -23,7 +23,7 @@ namespace verbs {
 class DeviceVerbsQueue : public Referable {
 public:
     Result Initialize(void *rdev, uint32_t userId, uint32_t logicId, const GenettyOptions &options, uint32_t cqDepth,
-                      uint64_t id, bool useSharedRdev = false) noexcept;
+                      uint64_t id, bool useAicpu = false, const in_addr *expectedIp = nullptr) noexcept;
     Result Destroy() noexcept;
     Result Export(genetty_link_info_t *info, uint32_t flags) noexcept;
     Result Import(genetty_link_info_t *info, uint32_t flags) noexcept;
