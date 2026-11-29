@@ -12,6 +12,8 @@
 #include "genetty_verbs_device_wrapper.h"
 
 #include <arpa/inet.h>
+#include <cstdlib>
+#include <cstring>
 
 #include "under_api/acl/genetty_dl_acl_api.h"
 #include "under_api/hccp/genetty_dl_hccp_api.h"
@@ -121,6 +123,20 @@ Result DeviceRdmaContext::Initialize(uint32_t userDeviceId, const std::string &d
         if (result != GEN_NOT_FOUND) {
             return result;
         }
+    }
+    // Explicit experimental ownership split: external HCCL owns RA/TSD,
+    // openDCC owns only the Rdev it creates. No inference from an init error.
+    const auto *externalRa = std::getenv("MF_OPENDCC_A3_EXTERNAL_RA");
+    if (externalRa != nullptr && std::strcmp(externalRa, "1") == 0) {
+        GEN_ASSERT_MSG_RETURN(useAicpu_, "External RA mode requires the AICPU path", GEN_INVALID_PARAM);
+        const auto requestedIp = deviceIp_;
+        result = QueryDeviceIp();
+        GEN_ASSERT_MSG_RETURN(result == GEN_OK, "External RA interface query failed", result);
+        GEN_ASSERT_MSG_RETURN(requestedIp.empty() || requestedIp == deviceIp_,
+                              "External RA device IP differs from requested IP", GEN_INVALID_PARAM);
+        GEN_LOG_INFO("External owner retains RA/TSD; openDCC creates and destroys only its Rdev, phyId("
+                     << physicalDeviceId_ << "), ip(" << deviceIp_ << ")");
+        return OpenRdmaDevice();
     }
     result = OpenTsd();
     if (result != GEN_OK) {
