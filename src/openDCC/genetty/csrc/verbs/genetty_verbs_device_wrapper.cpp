@@ -12,8 +12,13 @@
 #include "genetty_verbs_device_wrapper.h"
 
 #include <arpa/inet.h>
+#include <chrono>
+#include <cstring>
+#include <dlfcn.h>
+#include <thread>
 
 #include "under_api/acl/genetty_dl_acl_api.h"
+#include "under_api/hccl/genetty_hccl_types.h"
 #include "under_api/hccp/genetty_dl_hccp_api.h"
 #include "under_api/tsd/genetty_dl_tsd_api.h"
 
@@ -25,6 +30,42 @@ constexpr uint32_t TSD_RDMA_RANK_SIZE = 2; /* rankSize greater than one starts t
 constexpr int HCCP_NETWORK_OFFLINE = 1;
 constexpr int HCCP_HDC_TYPE_RDMA = 6;
 constexpr uint32_t HCCP_NOTIFY = 1;
+
+std::string BuildRdmaRankTable(uint32_t devId, const std::string &ip)
+{
+    std::string tmp = R"(",
+      "device": [
+        {
+          "device_id": ")" +
+                      std::to_string(devId) + R"(",
+          "device_ip": ")" +
+                      ip;
+
+    return R"({
+  "status": "completed",
+  "version": "1.0",
+  "server_count": "2",
+  "server_list": [
+    {
+      "server_id": "server1)" +
+          tmp + R"(",
+          "rank_id": "0"
+        }
+      ]
+    },
+    {
+      "server_id": "server2",
+      "device": [
+        {
+          "device_id": "0",
+          "device_ip": "127.0.0.1",
+          "rank_id": "1"
+        }
+      ]
+    }
+  ]
+})";
+}
 } // namespace
 
 DeviceRdmaContext *DeviceRdmaContext::PENDING_CLEANUP = nullptr;
@@ -71,12 +112,6 @@ Result DeviceRdmaContext::InitializeApis() noexcept
     if (result != GEN_OK) {
         return result;
     }
-    if (!UseSharedA3Rdev()) {
-        result = TsdApi::Load();
-        if (result != GEN_OK) {
-            return result;
-        }
-    }
     result = HccpApi::Load();
     if (result != GEN_OK) {
         return result;
@@ -93,34 +128,7 @@ Result DeviceRdmaContext::Initialize(uint32_t userDeviceId, const std::string &d
         return result;
     }
     if (useAicpu_) {
-        void *existing = nullptr;
-        result = HccpApi::RaRdevGetHandle(physicalDeviceId_, existing);
-        if (UseSharedA3Rdev()) {
-            GEN_ASSERT_MSG_RETURN(result == GEN_OK,
-                                  "Borrow RA Rdev failed, phyId(" << physicalDeviceId_ << "), result(" << result
-                                      << "); the external owner must initialize the Rdev before openDCC",
-                                  result);
-            rdmaHandle_ = existing;
-            if (deviceIp_.empty()) {
-                result = QueryDeviceIp();
-                if (result != GEN_OK) {
-                    return result;
-                }
-            }
-            GEN_ASSERT_MSG_RETURN(inet_pton(AF_INET, deviceIp_.c_str(), &deviceAddress_) == 1,
-                                  "Invalid borrowed device RDMA IPv4 address(" << deviceIp_ << ")",
-                                  GEN_INVALID_PARAM);
-            GEN_LOG_INFO("Borrowed RA Rdev, phyId(" << physicalDeviceId_ << "), ip(" << deviceIp_
-                         << "); external owner must retain Rdev/RA/TSD until openDCC cleanup finishes");
-            return GEN_OK;
-        }
-        GEN_ASSERT_MSG_RETURN(result != GEN_OK,
-                              "RA Rdev already exists, phyId(" << physicalDeviceId_
-                                  << "); use MF_OPENDCC_A3_SHARED_RDEV=1 with an external lifetime owner",
-                              GEN_DEVICE_ERROR);
-        if (result != GEN_NOT_FOUND) {
-            return result;
-        }
+        return PrepareOpenDevice();
     }
     result = OpenTsd();
     if (result != GEN_OK) {
@@ -137,6 +145,91 @@ Result DeviceRdmaContext::Initialize(uint32_t userDeviceId, const std::string &d
         }
     }
     return OpenRdmaDevice();
+}
+
+Result DeviceRdmaContext::PrepareOpenDevice() noexcept
+{
+    const std::chrono::seconds WAIT_TIME(3);
+    void *handle = nullptr;
+    const bool existing = HccpApi::RaRdevGetHandle(physicalDeviceId_, handle) == GEN_OK;
+    if (!existing) {
+        auto result = OpenTsd();
+        if (result != GEN_OK) {
+            return result;
+        }
+        std::this_thread::sleep_for(WAIT_TIME); // avoid hccl init conflict
+        result = InitRa();
+        if (result != GEN_OK) {
+            std::this_thread::sleep_for(WAIT_TIME);
+        }
+    }
+
+    const auto requestedIp = deviceIp_;
+    auto result = QueryDeviceIp();
+    if (result != GEN_OK) {
+        return result;
+    }
+    GEN_ASSERT_MSG_RETURN(requestedIp.empty() || requestedIp == deviceIp_,
+                          "Device IP mismatch, phyId(" << physicalDeviceId_ << "), requested(" << requestedIp
+                                                       << "), actual(" << deviceIp_ << ")",
+                          GEN_INVALID_PARAM);
+    if (raInitialized_) {
+        return OpenRdmaDevice();
+    }
+    if (!existing) {
+        result = GetRdmaHandleAfterInitHccl(handle);
+        if (result != GEN_OK) {
+            return result;
+        }
+    }
+
+    GEN_ASSERT_MSG_RETURN(inet_pton(AF_INET, deviceIp_.c_str(), &deviceAddress_) == 1,
+                          "Invalid borrowed device RDMA IPv4 address(" << deviceIp_ << ")", GEN_INVALID_PARAM);
+    rdmaHandle_ = handle;
+    GEN_LOG_INFO("Borrowed RA Rdev, phyId(" << physicalDeviceId_ << "), ip(" << deviceIp_ << ")");
+    return GEN_OK;
+}
+
+Result DeviceRdmaContext::GetRdmaHandleAfterInitHccl(void *&handle) noexcept
+{
+    void *library = dlopen("libhcomm.so", RTLD_NOW | RTLD_NODELETE);
+    if (library == nullptr) {
+        library = dlopen("libhccl.so", RTLD_NOW | RTLD_NODELETE);
+    }
+    GEN_ASSERT_MSG_RETURN(library != nullptr,
+                          "Open libhcomm.so or libhccl.so failed, phyId(" << physicalDeviceId_ << "), " << dlerror(),
+                          GEN_LOAD_LIBRARY_FAILED);
+    auto init = reinterpret_cast<HcclCommInitClusterInfoMemConfig_api>(
+        DlApi::LoadSymbol(library, "HcclCommInitClusterInfoMemConfig"));
+    if (init == nullptr) {
+        return GEN_LOAD_LIBRARY_FAILED;
+    }
+
+    HcclCommConfig config{};
+    HcclCommConfigInfo info{sizeof(config), HCCL_COMM_CONFIG_MAGIC_WORD, HCCL_COMM_CONFIG_VERSION, 0};
+    std::memcpy(config.reserved, &info, sizeof(info));
+    config.hcclBufferSize = 2; // 2MB
+    config.hcclDeterministic = 0;
+    std::strcpy(config.hcclCommName, "mock_comm_1");
+    config.hcclRdmaTrafficClass = UINT32_MAX;
+    config.hcclRdmaServiceLevel = UINT32_MAX;
+
+    auto table = BuildRdmaRankTable(physicalDeviceId_, deviceIp_);
+    // The communicator must stay alive while its Rdev is in use.
+    HcclComm comm = nullptr;
+    auto ret = init(table.c_str(), 0, &config, &comm);
+    dlclose(library);
+    GEN_ASSERT_MSG_RETURN(ret == 0,
+                          "HcclCommInitClusterInfoMemConfig failed, phyId(" << physicalDeviceId_ << "), ip("
+                                                                           << deviceIp_ << "), result(" << ret << ")",
+                          GEN_DEVICE_ERROR);
+
+    auto result = HccpApi::RaRdevGetHandle(physicalDeviceId_, handle);
+    GEN_ASSERT_MSG_RETURN(result == GEN_OK,
+                          "Get RDMA handle after HCCL init failed, phyId(" << physicalDeviceId_ << "), ip("
+                                                                          << deviceIp_ << "), result(" << result << ")",
+                          result);
+    return GEN_OK;
 }
 
 void DeviceRdmaContext::Destroy(std::map<MemoryInfo, DeviceVerbsMR> &mrs) noexcept
@@ -413,10 +506,14 @@ Result DeviceRdmaContext::OpenTsd() noexcept
     }
     GEN_ASSERT_MSG_RETURN(userDeviceId_ != UINT32_MAX, "User device ID is not initialized", GEN_NOT_INITIALIZED);
 
+    auto result = TsdApi::Load();
+    if (result != GEN_OK) {
+        return result;
+    }
     /* TSD uses the user device id in this initialization path. */
-    auto result = TsdApi::TsdOpen(userDeviceId_, TSD_RDMA_RANK_SIZE);
-    GEN_ASSERT_MSG_RETURN(result == 0,
-                          "Open TSD failed, result(" << result << "), userDeviceId(" << userDeviceId_ << "), rankSize("
+    auto ret = TsdApi::TsdOpen(userDeviceId_, TSD_RDMA_RANK_SIZE);
+    GEN_ASSERT_MSG_RETURN(ret == 0,
+                          "Open TSD failed, result(" << ret << "), userDeviceId(" << userDeviceId_ << "), rankSize("
                                                      << TSD_RDMA_RANK_SIZE << ")",
                           GEN_DEVICE_ERROR);
 
@@ -454,8 +551,14 @@ Result DeviceRdmaContext::InitRa() noexcept
     config.enableHdcAsync = useAicpu_;
 
     auto result = HccpApi::RaInit(config);
+    if (result != 0 && useAicpu_) {
+        GEN_LOG_WARN("RaInit failed, try HCCL, result(" << result << "), phyId(" << physicalDeviceId_
+                                                       << "), hdcType(" << config.hdcType << ")");
+        return GEN_DEVICE_ERROR;
+    }
     GEN_ASSERT_MSG_RETURN(result == 0,
-                          "Initialize RA failed, result(" << result << "), phyId(" << physicalDeviceId_ << ")",
+                          "RaInit failed, result(" << result << "), phyId(" << physicalDeviceId_ << "), hdcType("
+                                                   << config.hdcType << "), nicPosition(" << config.nicPosition << ")",
                           GEN_DEVICE_ERROR);
 
     raInitialized_ = true;

@@ -53,16 +53,10 @@ Result DecodeGid(const std::string &text, uint32_t qpn, uint8_t *gid) noexcept
 }
 } // namespace
 
-bool UseSharedA3Rdev() noexcept
-{
-    const auto *setting = std::getenv("MF_OPENDCC_A3_SHARED_RDEV");
-    return setting != nullptr && std::strcmp(setting, "1") == 0;
-}
-
 bool UseDeviceAicpu() noexcept
 {
     const auto *setting = std::getenv("MF_OPENDCC_DEVICE_AICPU");
-    return UseSharedA3Rdev() || (setting != nullptr && std::strcmp(setting, "1") == 0);
+    return setting != nullptr && std::strcmp(setting, "1") == 0;
 }
 
 Result VerbsLinkInfo::Export(genetty_link_info_t *info, uint32_t flags) noexcept

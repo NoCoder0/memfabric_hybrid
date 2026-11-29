@@ -9,39 +9,32 @@ MemCache 接口基线为 master `eab3f0d42e5cce8084337755ceea8f90998170fd`，不
 Host DRAM 是远端缓存的最终存放位置；A3 不分配本机 DRAM swap，不复制 KV 到本机临时区。
 本次只验收 128K、256K 两个序列档位；代码与模拟测试通过不代表硬件、业务正确性或性能已经通过。
 
-## 2026-11-28：移除 openDCC 的 HCOMM 依赖（仅代码修改，未测试）
+## A3 设备初始化与 HCCL 共存
 
-当前实现删除了 openDCC 对 `libhcomm.so` 和定制 `HcommDeviceRdmaAcquire/Release` 的动态加载。
-Rdev 直接通过 `libra.so` 的 HCCP/RA 接口创建或查询；AI QP、AICPU 提交、FENCE/Drain、
-Notify/Event 完成确认和 HBM 直达流程保留。MF 启用 openDCC 时也跳过公共初始化中原有的
-HCCL/HCOMM 预加载；同进程若另行使用旧 RDMA 后端，其 HCCL 兜底在实际需要时加载。
-openDCC 关闭时沿用原初始化流程。模型自身使用 HCCL 所加载的库不属于 openDCC 的依赖。
+使用 AICPU 时，在 A3 和鲲鹏 CX7 两端的进程启动前设置以下环境变量。
 
-资源所有权与 AICPU 数据路径分别配置，所有配置均须在进程初始化前设置，不支持热切换：
+```bash
+export MF_HYBM_RDMA_USE_OPENDCC=1
+export MF_OPENDCC_DEVICE_AICPU=1
+```
 
-| 配置 | 行为与约束 |
-| --- | --- |
-| `MF_OPENDCC_DEVICE_AICPU=1`、`MF_OPENDCC_A3_SHARED_RDEV=0` | 独立 AICPU 路径：openDCC 自行打开 TSD、初始化 RA 并创建 Rdev，最后释放自己拥有的资源；仅用于没有其他组件管理同卡 RA/Rdev 的进程 |
-| `MF_OPENDCC_A3_SHARED_RDEV=1` | 借用已有 RA Rdev，并启用 AICPU；此开关不再获取 HCOMM lease，也不再创建缺失的共享资源。外部所有者必须先创建 Rdev，并在 openDCC 全部请求、QP、MR 和通知资源清理完成后才能销毁 Rdev/RA/TSD |
-| 两个开关都未设置或为 `0` | 保持既有 Host 提交/轮询路径；不作为 HCCL 共存方案 |
+A3 使用 AI QP 和 AICPU 提交，CX7 导出 Drain 控制 MR。未设置 `MF_OPENDCC_DEVICE_AICPU` 或设为
+`0` 时，沿用 Host 提交和 CQ 轮询路径。旧的 `MF_OPENDCC_A3_SHARED_RDEV` 和
+`MF_OPENDCC_A3_EXTERNAL_RA` 已移除。之前只设置共享 Rdev 开关的部署需要显式开启 AICPU。
 
-`MF_OPENDCC_A3_SHARED_RDEV=1` 优先保证使用 AICPU，即使 `MF_OPENDCC_DEVICE_AICPU=0` 也不会退回
-Host CQ 轮询。独立运行时 A3 和 CX7 两端均设置 `MF_OPENDCC_DEVICE_AICPU=1`，保证 Host 导出
-Drain 控制 MR；借用模式也可沿用旧的两端 `MF_OPENDCC_A3_SHARED_RDEV=1` 配置。
+AICPU 路径沿用 MemFabric `RdmaTransportManager::PrepareOpenDevice` 的初始化顺序。
 
-独立 AICPU 模式发现同卡已经有 Rdev 时拒绝重复初始化。借用模式找不到 Rdev 时直接报错，
-不调用 HCCL 创建占位通信域，不回退为自建 Rdev。查询仅按物理卡返回缓存句柄，不提供资源引用；
-创建 QP 后以实际 GID 核对期望 IPv4，地址不符时关闭本次 QP 并报错。
-借用模式不调用 `RaRdevDeinit/RaDeinit/TsdClose`；自身资源清理失败时仍保留原来的待清理状态，
-外部所有者也必须继续保留网络资源。独立模式按 QP/MR、Rdev、RA、TSD 的顺序释放。
+1. 按物理设备 ID 调用 `RaRdevGetHandle`。拿到已有 Rdev 时查询设备 IP，直接借用句柄。
+2. 未拿到句柄时打开 TSD，等待 3 秒后调用 `RaInit`。成功后查询设备 IP 并创建 Rdev。
+3. `RaInit` 失败时再等待 3 秒。设备 IP 查询成功后，按顺序尝试加载 `libhcomm.so` 或
+   `libhccl.so`，调用 `HcclCommInitClusterInfoMemConfig` 创建 `mock_comm_1` 通信域，
+   再次调用 `RaRdevGetHandle`。建域失败或仍拿不到句柄时，设备初始化失败。
 
-本次不承诺任意初始化/销毁顺序的 HCCL 共存；独立模式运行期间不能另行启动同卡 HCCL 网络管理。
-若需要 HCCL 先销毁后 openDCC 仍运行，须另行解决 RA/TSD 层的共同生命周期，不能以本地引用计数替代。
-当前批容量 255、队列 256、READ 分组、peer 错峰开关和设备内核保持原样。
+openDCC 清理 QP、MR 和通知资源后，只关闭自己创建的 Rdev、成功初始化的 RA 和打开的 TSD。
+兜底创建的通信域保持存活。查询 Rdev 不增加外部引用，外部所有者必须保留借用的网络资源直到
+openDCC 清理完成。该路径不依赖定制的 `HcommDeviceRdmaAcquire/Release` 接口。
 
-按用户要求，本次未编译、未运行 UT、未执行真机或性能测试。CANN 9.3 的实际接口导出、ABI、
-独立初始化和上述受限共存流程均待验证；下文共享 Rdev 的历史验收来自定制 HCOMM 版本，
-不能作为本次移除依赖后的验证结果。
+下文定制 HCOMM 版本的共存与性能数据仅供历史对照。当前自动初始化流程仍需 A3 与 CX7 真机验证。
 
 ## 1. 接口和职责
 
@@ -103,32 +96,9 @@ HCC 原先未实现的 P2P `destroy/unregister/tunnel_destroy/tunnel_import` 改
 Host 数据算子选择，以及 Host DRAM 映射跳过 NPU HAL 注册。
 
 `BUILD_OPENDCC` 默认 OFF；运行时 `MF_HYBM_RDMA_USE_OPENDCC` 默认 0，开关未启用时原后端选择保持原行为。
-启用后仅普通 BM、纯 DEVICE_RDMA、Host 发起、DEFAULT 角色的实体选择 openDCC。
-同一进程内 TRANS、provider/代理、mixed protocol 和 AI Core 发起实体仍使用原有后端。
+启用后，只有最终数据操作类型为纯 `DEVICE_RDMA` 的实体选择 openDCC，组合协议和其他协议沿用原后端。
+openDCC 传输层目前仅支持 Host 发起、默认场景、非代理的配置。TRANS 和 OFFLOAD 中使用纯 `DEVICE_RDMA` 的实体也会选中 openDCC，但会在打开设备时失败。
 已选择 openDCC 的实体遇到缺少构建或加载失败时明确报错，不回退旧后端。环境选择按进程启动配置生效，不支持热切换。
-
-### 固定回放的 peer 错峰访问实验开关
-
-`MF_REPLAY_PEER_ORDER_MARKER` 默认为未设置。显式启用 openDCC、方向为
-`HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE`，且该变量指定的 marker 文件存在时，Compose 按
-`(local_rank + 4 * thread_lane) % 16` 选择循环访问起点。线程首次参与时取得 lane，之后保持不变；
-各 peer 内的描述符顺序、地址、长度、标志及底层完成/FENCE 流程保持原样。
-未设置变量、文件不存在、openDCC 关闭或其他传输方向时，沿用原遍历顺序。
-
-这是已测固定回放算法的显式实验入口，适用源 peer 编号 0～15、每进程四条读取线程、
-目标片段互不重叠的用例，不是通用拓扑调度策略。变量须在进程启动前设置；
-同一实例的开/关对照通过创建或移除 marker 文件完成，只能在全部请求排空的阶段边界切换。
-该提交不修改现有批容量255、队列256，也不新增内核或改变传输资源生命周期。
-
-既有真机数据是在批511/队列512、16个loader、固定源分布及每轮95,926,026,240bytes条件下取得：
-原顺序→循环顺序→原顺序为224.03→244.18→224.26GB/s；持续段原顺序225.14、循环顺序244.23GB/s。
-这支持该固定回放下约8.5%～8.9%的完整加载收益，尚未证明当前255/256配置或模型prefill有相同收益。
-硬件CQE计数缺口仍单列，不能宣称全部硬件验证通过。
-
-回归用例 `HybmPeerOrderCpuTest.DescriptorContract` 直接注入录制算子，核对开/关/开关恢复、
-原始描述符与控制字段、WRITE顺序和错误短路；在 `MF_HYBM_RDMA_USE_OPENDCC=0/1` 两个独立进程各通过一项。
-本次入库复用与上述实测候选完全一致的实现和已通过用例；原始证据位于
-`output/opendcc-independent-loading-20261124/peer-order-checkpoint-20261124/`。
 
 ## 3. 构建与测试
 
@@ -426,7 +396,7 @@ hcomm 对照入口（相对 hcomm 仓根目录）：
 
 ## 9. A3 与鲲鹏 CX7 的共享 Rdev 实施（历史定制 HCOMM 版本）
 
-本节保留原测试实现与证据；当前代码已移除这一依赖，配置与验证状态以文首 2026-11-28 更新为准。
+本节保留原测试实现与证据；当前代码已移除这一依赖，配置与验证状态以文首说明为准。
 
 在冻结的 hcomm `f7986e1c` 上提供 `HcommDeviceRdmaAcquire` 和
 `HcommDeviceRdmaRelease`。接口通过同一个 `NetworkManager` 持有 A3 网络引用，并按
@@ -434,7 +404,7 @@ RoCE IP 获取设备侧 Rdev。设备端和 HCCL 的引用未全部归还时，�
 本轮将补丁构建成测试容器的只读动态库覆盖层，沿用原 CANN、驱动、`libra.so` 和
 `aicpu_hcomm.tar.gz`。部署时可用动态库映射和构建哈希核对实际版本。
 
-`MF_OPENDCC_A3_SHARED_RDEV=1` 启用该通路。Prefill 在已有 Genetty 建连步骤中创建 AI QP。
+历史版本通过 `MF_OPENDCC_A3_SHARED_RDEV=1` 启用该通路。Prefill 在已有 Genetty 建连步骤中创建 AI QP。
 CX7 和 A3 对端分别为连接注册一块只允许远端读取的控制 MR。A3 上的
 `HybmRdmaAicpuPostSend` 在发送队列容量内每批最多提交 127 个业务描述符，再提交带 FENCE 的
 READ，并在完成后触发本卡 Notify。CX7 建连记录导出 Host 实际配置的 READ 深度，

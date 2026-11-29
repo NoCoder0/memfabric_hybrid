@@ -70,6 +70,8 @@ private:
 
     static Result InitializeApis() noexcept;
     Result Initialize(uint32_t userDeviceId, const std::string &deviceIp) noexcept;
+    Result PrepareOpenDevice() noexcept;
+    Result GetRdmaHandleAfterInitHccl(void *&handle) noexcept;
     Result DestroyAllQueues() noexcept;
     Result UnRegisterAllMemory() noexcept;
     Result TryDestroy() noexcept;

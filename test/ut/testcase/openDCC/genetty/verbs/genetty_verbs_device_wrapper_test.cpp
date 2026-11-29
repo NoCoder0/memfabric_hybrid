@@ -92,6 +92,9 @@ struct MockState {
     int finalizeReferenceCalls = 0;
     int liveHandles = 0;
     int liveRa = 0;
+    bool externalRa = false;
+    int borrowedRdev = 0;
+    int rdevQueries = 0;
     int liveTsd = 0;
     uint32_t deviceCount = MULTI_DEVICE_COUNT;
     int deviceCountResult = 0;
@@ -247,7 +250,7 @@ protected:
 void InstallInterfaceMocks()
 {
     HccpApi::RaGetIfNum_ptr = [](HccpRaGetIfAttr *config, uint32_t *count) {
-        EXPECT_GT(state.liveRa, 0);
+        EXPECT_TRUE(state.externalRa || state.liveRa > 0);
         EXPECT_EQ(config->phyId, static_cast<uint32_t>(state.currentDeviceId + PHYSICAL_DEVICE_ID));
         EXPECT_EQ(config->nicPosition, HCCP_NETWORK_OFFLINE);
         EXPECT_TRUE(config->isAll);
@@ -266,6 +269,94 @@ void InstallInterfaceMocks()
         *count = state.returnedInterfaceCount;
         return 0;
     };
+}
+
+class DeviceAicpuContextTest : public DeviceRdmaContextTest {
+protected:
+    void SetUp() override
+    {
+        DeviceRdmaContextTest::SetUp();
+        const auto *setting = std::getenv(AICPU_ENV);
+        if (setting != nullptr) {
+            wasSet_ = true;
+            saved_ = setting;
+        }
+        ASSERT_EQ(setenv(AICPU_ENV, "1", 1), 0);
+        InstallInterfaceMocks();
+        HccpApi::RaRdevGetHandle_ptr = [](uint32_t phyId, void **handle) {
+            EXPECT_EQ(phyId, PHYSICAL_DEVICE_ID);
+            ++state.rdevQueries;
+            if (state.externalRa && state.rdevQueries > 1) {
+                *handle = &state.borrowedRdev;
+                return 0;
+            }
+            return -ENODEV;
+        };
+        HccpApi::RaInit_ptr = [](HccpRaInitConfig *config) {
+            EXPECT_TRUE(config->enableHdcAsync);
+            if (state.externalRa) {
+                return MOCK_FAILURE;
+            }
+            ++state.liveRa;
+            return 0;
+        };
+    }
+
+    void TearDown() override
+    {
+        EXPECT_EQ(wasSet_ ? setenv(AICPU_ENV, saved_.c_str(), 1) : unsetenv(AICPU_ENV), 0);
+        DeviceRdmaContextTest::TearDown();
+    }
+
+    static constexpr const char *AICPU_ENV = "MF_OPENDCC_DEVICE_AICPU";
+    bool wasSet_ = false;
+    std::string saved_;
+};
+
+TEST_F(DeviceAicpuContextTest, BorrowsExistingRdevWithoutOpeningTsd)
+{
+    state.externalRa = true;
+    HccpApi::RaRdevGetHandle_ptr = [](uint32_t phyId, void **handle) {
+        EXPECT_EQ(phyId, PHYSICAL_DEVICE_ID);
+        *handle = &state.borrowedRdev;
+        return 0;
+    };
+    DeviceRdmaContextPtr context;
+    ASSERT_EQ(DeviceRdmaContext::CreateContext(USER_DEVICE_ID, "", context), GEN_OK);
+    EXPECT_EQ(context->Handle(), &state.borrowedRdev);
+    EXPECT_EQ(context->Ip(), DEVICE_IP);
+    context = nullptr;
+    EXPECT_TRUE(state.cleanup.empty());
+}
+
+TEST_F(DeviceAicpuContextTest, CreatesAndReleasesOwnRdevAfterRaInit)
+{
+    DeviceRdmaContextPtr context;
+    ASSERT_EQ(DeviceRdmaContext::CreateContext(USER_DEVICE_ID, DEVICE_IP, context), GEN_OK);
+    EXPECT_TRUE(context->rdevOwned_);
+    context = nullptr;
+    EXPECT_EQ(state.cleanup, (std::vector<CleanupStep>{CleanupStep::RDEV, CleanupStep::RA, CleanupStep::TSD}));
+}
+
+TEST_F(DeviceAicpuContextTest, BorrowsRdevAfterHcclBootstrap)
+{
+    state.externalRa = true;
+    DeviceRdmaContextPtr context;
+    ASSERT_EQ(DeviceRdmaContext::CreateContext(USER_DEVICE_ID, DEVICE_IP, context), GEN_OK);
+    EXPECT_EQ(context->Handle(), &state.borrowedRdev);
+    EXPECT_FALSE(context->raInitialized_);
+    context = nullptr;
+    EXPECT_EQ(state.cleanup, (std::vector<CleanupStep>{CleanupStep::TSD}));
+}
+
+TEST_F(DeviceAicpuContextTest, FailsWhenHcclDoesNotProvideRdev)
+{
+    state.externalRa = true;
+    HccpApi::RaRdevGetHandle_ptr = [](uint32_t, void **) { return -ENODEV; };
+    DeviceRdmaContextPtr context;
+    EXPECT_EQ(DeviceRdmaContext::CreateContext(USER_DEVICE_ID, DEVICE_IP, context), GEN_NOT_FOUND);
+    EXPECT_EQ(context, nullptr);
+    EXPECT_EQ(state.cleanup, (std::vector<CleanupStep>{CleanupStep::TSD}));
 }
 
 void InstallEnumerationMocks()

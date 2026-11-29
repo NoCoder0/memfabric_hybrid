@@ -19,7 +19,6 @@
 #include "vendor/vendor_api.h"
 #include "dl_hybm_copy_extend.h"
 #include "dl_hybm_aiv_direct_sdma.h"
-#include "mf_opendcc_config.h"
 
 namespace ock {
 namespace mf {
@@ -44,14 +43,12 @@ Result DlApi::LoadLibrary(const uint32_t gvaVersion)
         return result;
     }
 
-    if (!OpenDccEnabled()) {
-        result = DlHcclApi::LoadLibrary();
-        if (result != BM_OK) {
-            DlHccpApi::CleanupLibrary();
-            DlHalApi::CleanupLibrary();
-            VendorApi::CleanupLibrary();
-            return result;
-        }
+    result = DlHcclApi::LoadLibrary();
+    if (result != BM_OK) {
+        DlHccpApi::CleanupLibrary();
+        DlHalApi::CleanupLibrary();
+        VendorApi::CleanupLibrary();
+        return result;
     }
 
     (void)DlHybmExtendApi::TryLoadLibrary();

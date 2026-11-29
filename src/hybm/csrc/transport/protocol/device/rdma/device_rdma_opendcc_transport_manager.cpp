@@ -12,6 +12,7 @@
 #ifdef BUILD_OPENDCC
 #include "device_rdma_opendcc_transport_manager.h"
 #include <cstdlib>
+#include "hybm_gva.h"
 #include "hybm_logger.h"
 #include "hybm_va_manager.h"
 
@@ -21,9 +22,12 @@ namespace transport {
 namespace device {
 Result DeviceRdmaOpenDccTransportManager::ContextOptions(const TransportOptions &options, hcc_options_t &context)
 {
-    BM_ASSERT_LOG_AND_RETURN(options.deviceId < UINT16_MAX, "Invalid logical device ID", BM_INVALID_PARAM);
+    (void)options;
+    auto deviceId = HybmGetInitedLogicDeviceId();
+    BM_ASSERT_LOG_AND_RETURN(deviceId >= 0 && deviceId < UINT16_MAX, "Invalid logical device ID: " << deviceId,
+                             BM_INVALID_PARAM);
     context.provider = DEVICE_RDMA_GENETTY;
-    context.logic_device_id = static_cast<uint16_t>(options.deviceId);
+    context.logic_device_id = static_cast<uint16_t>(deviceId);
     return BM_OK;
 }
 

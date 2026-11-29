@@ -41,7 +41,6 @@ struct VerbsDrainInfo {
     uint32_t rkey = 0;
 };
 
-bool UseSharedA3Rdev() noexcept;
 bool UseDeviceAicpu() noexcept;
 
 class VerbsLinkInfo final : public LinkInfo {

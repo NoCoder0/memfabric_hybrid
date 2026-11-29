@@ -481,33 +481,39 @@ TEST_F(HccP2pTest, MemFabricManagersHandshakeKeysBatchAndReadback)
     }
 }
 
-TEST(OpenDccSelectionTest, OtherEntityKindsKeepTheirOriginalBackend)
+TEST(OpenDccSelectionTest, PureDeviceRdmaUsesConfiguredBackend)
 {
-    hybm_options options{};
+    if (OpenDccEnabled()) {
+        MOCKER(DlOpenDccApi::Load).expects(exactly(4)).will(returnValue(BM_OK));
+        MOCKER(DlApi::LoadExtendLibrary).expects(never());
+    } else {
+        MOCKER(DlOpenDccApi::Load).expects(never());
+        MOCKER(DlApi::LoadExtendLibrary).expects(exactly(4)).will(returnValue(BM_OK));
+    }
+    MemEntityDefault entity(102);
+    auto &options = entity.options_;
     options.bmType = HYBM_TYPE_HOST_INITIATE;
     options.bmDataOpType = HYBM_DOP_TYPE_DEVICE_RDMA;
+    for (auto scene : {HYBM_SCENE_DEFAULT, HYBM_SCENE_TRANS, HYBM_SCENE_OFFLOAD}) {
+        options.scene = scene;
+        EXPECT_EQ(entity.LoadExtendLibrary(), BM_OK);
+    }
     options.scene = HYBM_SCENE_DEFAULT;
-    EXPECT_EQ(OpenDccSelected(options), OpenDccEnabled());
-    options.scene = HYBM_SCENE_TRANS;
-    EXPECT_FALSE(OpenDccSelected(options));
-    options.scene = HYBM_SCENE_DEFAULT;
-    options.bmDataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_SDMA);
-    EXPECT_FALSE(OpenDccSelected(options));
-    options.bmDataOpType = HYBM_DOP_TYPE_DEVICE_RDMA;
+    options.bmType = HYBM_TYPE_AI_CORE_INITIATE;
     options.clusterRole = HYBM_CLUSTER_ROLE_PROXY;
-    EXPECT_FALSE(OpenDccSelected(options));
+    EXPECT_EQ(entity.LoadExtendLibrary(), BM_OK);
+    GlobalMockObject::verify();
 }
 
-TEST(OpenDccSelectionTest, OtherEntityKindsLoadOriginalLibraries)
+TEST(OpenDccSelectionTest, HostRdmaAndMixedProtocolsLoadOriginalLibraries)
 {
     MOCKER(DlOpenDccApi::Load).expects(never());
     MOCKER(DlApi::LoadExtendLibrary).expects(exactly(2)).will(returnValue(BM_OK));
     MemEntityDefault entity(102);
     entity.options_.bmType = HYBM_TYPE_HOST_INITIATE;
-    entity.options_.bmDataOpType = HYBM_DOP_TYPE_DEVICE_RDMA;
-    entity.options_.scene = HYBM_SCENE_TRANS;
-    EXPECT_EQ(entity.LoadExtendLibrary(), BM_OK);
     entity.options_.scene = HYBM_SCENE_DEFAULT;
+    entity.options_.bmDataOpType = HYBM_DOP_TYPE_HOST_RDMA;
+    EXPECT_EQ(entity.LoadExtendLibrary(), BM_OK);
     entity.options_.bmDataOpType = static_cast<hybm_data_op_type>(HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_SDMA);
     EXPECT_EQ(entity.LoadExtendLibrary(), BM_OK);
     GlobalMockObject::verify();
@@ -542,6 +548,7 @@ TEST_F(HccP2pTest, PublicUnregisterRetainsFailedMrSliceAndVaForRetry)
     entity->options_.scene = HYBM_SCENE_DEFAULT;
     std::strcpy(entity->options_.transUrl, "tcp://127.0.0.1:21000");
     entity->tagManager_ = std::make_shared<HybmEntityTagInfo>();
+    ASSERT_EQ(entity->LoadExtendLibrary(), BM_OK);
     ASSERT_EQ(entity->InitTransManager(), BM_OK);
     entity->initialized_ = true;
     MemSegmentOptions options{};
@@ -614,6 +621,7 @@ TEST_F(HccP2pTest, TwoEntityIdsShareBasePortAndKeepIndependentConnections)
         options.scene = HYBM_SCENE_DEFAULT;
         std::strcpy(options.transUrl, "tcp://127.0.0.1:21000");
         entities[i]->tagManager_ = std::make_shared<HybmEntityTagInfo>();
+        ASSERT_EQ(entities[i]->LoadExtendLibrary(), BM_OK);
         ASSERT_EQ(entities[i]->InitTransManager(), BM_OK);
         auto compose = std::dynamic_pointer_cast<ComposeTransportManager>(entities[i]->transportManager_);
         managers[i] = compose->GetTransport(HYBM_DOP_TYPE_DEVICE_RDMA);

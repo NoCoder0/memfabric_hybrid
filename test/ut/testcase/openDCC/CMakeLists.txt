@@ -33,7 +33,9 @@ ADD_UNIT_TEST(test_openDCC
         BUILD_FLAGS -fpermissive --coverage
 )
 
-add_dependencies(test_openDCC opendcc_mock_runtime)
+add_library(opendcc_mock_hcomm SHARED ${CMAKE_CURRENT_SOURCE_DIR}/../../mock/hccl_stub.cpp)
+set_target_properties(opendcc_mock_hcomm PROPERTIES OUTPUT_NAME hcomm)
+add_dependencies(test_openDCC opendcc_mock_runtime opendcc_mock_hcomm)
 
 # Keep hardware stubs private to this test executable, including dlopen of libruntime.so.
 set_target_properties(test_openDCC PROPERTIES SKIP_BUILD_RPATH FALSE BUILD_RPATH "$<TARGET_FILE_DIR:opendcc_mock_hal>")

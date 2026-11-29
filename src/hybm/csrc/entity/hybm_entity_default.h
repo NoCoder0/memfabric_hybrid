@@ -132,6 +132,7 @@ private:
 
 private:
     bool initialized_{false};
+    bool useOpenDcc_{false};
     const int32_t id_; /* id of the engine */
     hybm_options options_{};
     void *hbmGva_{nullptr};  // the hbm medium, started gva, no rankId offset
