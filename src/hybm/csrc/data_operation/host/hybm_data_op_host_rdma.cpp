@@ -1244,6 +1244,7 @@ Result HostDataOpRDMA::BatchCopyGH2GH(void **destAddrs, void **srcAddrs, const u
         if (isPut) {
             ret = transportManager_->WriteRemoteBatchAsync(options.destRankId, smallIoDes);
         } else {
+            // TODO: Pass local destinations in localAddrs for OpenDCC batch reads. HCOM expects them in globalAddrs.
             ret = transportManager_->ReadRemoteBatchAsync(options.srcRankId, smallIoDes);
         }
     }
