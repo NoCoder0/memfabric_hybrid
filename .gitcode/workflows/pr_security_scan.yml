@@ -53,3 +53,4 @@ stages:
               label_enabled: "true"
               rebuild_enabled: "true"
               ignore_failure: "true"
+              poll_timeout_seconds: "1200"
