@@ -12,7 +12,6 @@
 #include "hcc_o2o_tunnel.h"
 
 #include <algorithm>
-#include <array>
 #include "verbs/genetty_verbs_device_aicpu.h"
 #include <thread>
 
@@ -24,7 +23,7 @@ Result HccO2OTunnel::Initialize(genetty_context_t context, const hcc_tunnel_opti
     if (batchDeviceOps) {
         HCC_ASSERT_MSG_RETURN(options.queue_depth > 1, "A3 queue needs room for the fenced READ",
                               HCC_INVALID_PARAM);
-        batchLimit_ = std::min(verbs::A3_RDMA_BATCH_LIMIT, options.queue_depth - 1);
+        batchLimit_ = verbs::A3_RDMA_BATCH_LIMIT;
     }
     genetty_cq_options_t cqOptions{};
     genetty_cq_options_init(&cqOptions);
@@ -160,7 +159,8 @@ Result HccO2OTunnel::Progress(HccRequest &request)
         request.result = HCC_OK;
         return HCC_OK;
     }
-    std::array<genetty_batch_op_data_t, verbs::A3_RDMA_BATCH_LIMIT> data;
+    thread_local std::vector<genetty_batch_op_data_t> data;
+    data.resize(batchLimit_);
     uint32_t count = 0;
     request.nextIndex = request.index;
     request.nextOffset = request.offset;

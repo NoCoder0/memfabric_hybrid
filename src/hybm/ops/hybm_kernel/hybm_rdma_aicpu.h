@@ -35,7 +35,6 @@ constexpr uint32_t HYBM_RDMA_AICPU_ABI_VERSION = 15U;
 
 constexpr uint32_t HYBM_RDMA_SPARSE_FLAG = 1U;
 constexpr uint32_t HYBM_RDMA_SERIAL_READ_FLAG = 2U;
-constexpr uint32_t HYBM_RDMA_SIGNAL_NOTIFY_ONLY_FLAG = 4U;
 constexpr uint32_t HYBM_RDMA_READ_WINDOW_SHIFT = 8U;
 constexpr uint32_t HYBM_RDMA_READ_WINDOW_MASK = 0xffU;
 constexpr uint32_t HYBM_RDMA_SPARSE_CAPACITY = 1024U;

@@ -11,12 +11,11 @@
  */
 #include "genetty_verbs_device_aicpu.h"
 
-#include <array>
-
 #include <chrono>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <thread>
+#include <vector>
 
 #include "hybm_rdma_aicpu.h"
 #include "under_api/acl/genetty_dl_acl_api.h"
@@ -275,14 +274,14 @@ Result DeviceAicpuTransfer::Submit(const genetty_batch_op_data_t *data, uint32_t
             return ret;
         }
     }
-    std::array<RdmaSegment, A3_RDMA_BATCH_LIMIT> segments;
+    thread_local std::vector<RdmaSegment> segments;
+    segments.resize(count);
     for (uint32_t i = 0; i < count; ++i) {
         segments[i] = {reinterpret_cast<uint64_t>(data[i].laddress), reinterpret_cast<uint64_t>(data[i].raddress),
                        data[i].lsize, data[i].lkey, data[i].rkey};
     }
     const size_t bytes = count * sizeof(RdmaSegment);
-    if (auto ret = AclApi::AclrtMemcpy(descriptor_, sizeof(segments), segments.data(), bytes,
-                                      ACL_MEMCPY_HOST_TO_DEVICE)) {
+    if (auto ret = AclApi::AclrtMemcpy(descriptor_, bytes, segments.data(), bytes, ACL_MEMCPY_HOST_TO_DEVICE)) {
         return ret;
     }
     RdmaAicpuParam arg{};
@@ -292,10 +291,8 @@ Result DeviceAicpuTransfer::Submit(const genetty_batch_op_data_t *data, uint32_t
     arg.outAddr = reinterpret_cast<uint64_t>(output_);
     arg.descAddr = reinterpret_cast<uint64_t>(descriptor_);
     arg.descCount = count;
-    // The final fenced READ is the signaled completion for this SEND queue batch.
-    arg.flags = mf::aicpu::HYBM_RDMA_SIGNAL_NOTIFY_ONLY_FLAG;
     if (readWindow != 0) {
-        arg.flags |= mf::aicpu::HYBM_RDMA_SERIAL_READ_FLAG;
+        arg.flags = mf::aicpu::HYBM_RDMA_SERIAL_READ_FLAG;
         arg.flags |= readWindow << mf::aicpu::HYBM_RDMA_READ_WINDOW_SHIFT;
     }
     arg.notifyLen = drain.length;

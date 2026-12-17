@@ -34,7 +34,6 @@ using ock::mf::aicpu::HYBM_RDMA_OP_READ;
 using ock::mf::aicpu::HYBM_RDMA_READ_WINDOW_MASK;
 using ock::mf::aicpu::HYBM_RDMA_READ_WINDOW_SHIFT;
 using ock::mf::aicpu::HYBM_RDMA_SERIAL_READ_FLAG;
-using ock::mf::aicpu::HYBM_RDMA_SIGNAL_NOTIFY_ONLY_FLAG;
 using ock::mf::aicpu::HYBM_RT_STARS_DEFAULT_KERNEL_CREDIT;
 using ock::mf::aicpu::HYBM_RT_STARS_SQE_INT_DIR_NO;
 using ock::mf::aicpu::HYBM_RT_STARS_SQE_SIZE;
@@ -596,7 +595,6 @@ int32_t PostDataWqes(const RdmaAicpuParam &param, const WqeCtx &ctx, uint32_t to
 {
     WqeBuf buf{};
     const bool fencedReads = ctx.opcode == HYBM_RDMA_OP_READ && (param.flags & HYBM_RDMA_SERIAL_READ_FLAG) != 0U;
-    const bool signalData = (param.flags & HYBM_RDMA_SIGNAL_NOTIFY_ONLY_FLAG) == 0U;
     const uint32_t readWindow =
         std::max(1U, (param.flags >> HYBM_RDMA_READ_WINDOW_SHIFT) & HYBM_RDMA_READ_WINDOW_MASK);
     for (uint32_t i = 0U; i < total; ++i) {
@@ -612,7 +610,7 @@ int32_t PostDataWqes(const RdmaAicpuParam &param, const WqeCtx &ctx, uint32_t to
         GetWqeSeg(param, i, seg);
 
         WrExpRsp rsp{};
-        uint32_t sendFlags = signalData ? IBV_SEND_SIGNALED : 0U;
+        uint32_t sendFlags = IBV_SEND_SIGNALED;
         if ((param.flags & HYBM_RDMA_SPARSE_FLAG) != 0U) {
             const bool completeBatch =
                 (ring.posted + 1U) % MID_RING_WQE_COUNT == 0U || (!finalBatch && i + 1U == total);

@@ -48,16 +48,21 @@ Result DeviceVerbsQueue::Initialize(void *rdev, uint32_t userId, uint32_t logicI
     options_ = options;
     /* The queue must not hold its CQ, which already holds this queue. */
     options_.cq = nullptr;
+    uint32_t sendCqDepth = cqDepth;
+    if (useAicpu) {
+        options_.sqDepth = A3_RDMA_SEND_DEPTH;
+        sendCqDepth = A3_RDMA_SEND_DEPTH;
+    }
     HccpQpExtAttrs attrs{};
     attrs.qpMode = HCCP_QP_MODE_OP_EXT;
     attrs.version = DEVICE_QP_VERSION;
     attrs.qpAttr.qp_type = HCCP_QPT_RC;
-    attrs.qpAttr.cap.max_send_wr = options.sqDepth;
+    attrs.qpAttr.cap.max_send_wr = options_.sqDepth;
     attrs.qpAttr.cap.max_recv_wr = options.rqDepth;
     attrs.qpAttr.cap.max_send_sge = DEVICE_QP_SGE;
     attrs.qpAttr.cap.max_recv_sge = DEVICE_QP_SGE;
     attrs.qpAttr.cap.max_inline_data = DEVICE_QP_INLINE;
-    attrs.cqAttr.sendCqDepth = static_cast<int>(cqDepth);
+    attrs.cqAttr.sendCqDepth = static_cast<int>(sendCqDepth);
     attrs.cqAttr.recvCqDepth = static_cast<int>(cqDepth);
     auto result = useAicpu ? aicpu_.Create(rdev, attrs, qp_, userId, logicId)
                           : HccpApi::RaQpCreateWithAttrs(rdev, &attrs, &qp_);
@@ -172,7 +177,7 @@ Result DeviceVerbsQueue::Post(genetty_batch_op_data_t *data, uint32_t count,
     GEN_ASSERT_MSG_RETURN(data != nullptr && options != nullptr && count != 0 && options->signal == 1 &&
                               options->kick_db == 1 && (options->op_type == OP_READ || options->op_type == OP_WRITE),
                           "Device post requires a signaled READ/WRITE with doorbell", GEN_INVALID_PARAM);
-    uint32_t limit = aicpu_.Active() ? std::min(A3_RDMA_BATCH_LIMIT, options_.sqDepth - 1) : 1;
+    uint32_t limit = aicpu_.Active() ? A3_RDMA_BATCH_LIMIT : 1;
     GEN_ASSERT_MSG_RETURN(count <= limit, "Device batch exceeds the available work queue", GEN_INVALID_PARAM);
     GEN_ASSERT_MSG_RETURN(connected_ && !failed_ && !closing_ && !pending_ && qp_ != nullptr,
                           "Device QP is not ready or has an outstanding request", GEN_POST_FAILED);
