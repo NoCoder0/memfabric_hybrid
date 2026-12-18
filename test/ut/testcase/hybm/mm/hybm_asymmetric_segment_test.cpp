@@ -1016,6 +1016,99 @@ TEST_F(HybmAsymmetricSegmentTest, ImportDeviceInfo_SkipsEmptyNameWhitelist)
     EXPECT_EQ(g_ipcWhitelistCount, 1);
 }
 
+#if !defined(ASCEND_NPU)
+TEST_F(HybmAsymmetricSegmentTest, ImportDeviceInfo_HostOnlyTransport_SkipsDevicePairing)
+{
+    auto options = MakeOptions(HYBM_DOP_TYPE_HOST_URMA, ASCEND_950);
+    MemSegment::devicePhyId_ = -1;
+    AsymmetricMemSegment segment(options, TEST_ENTITY_ID);
+    InitSegmentBase(segment);
+
+    HbmExportDeviceInfo deviceInfo{};
+    deviceInfo.magic = ENTITY_EXPORT_INFO_MAGIC;
+    deviceInfo.devicePhyId = static_cast<uint32_t>(-1);
+    deviceInfo.rankId = 10U;
+    std::string info(reinterpret_cast<const char *>(&deviceInfo), sizeof(deviceInfo));
+
+    EXPECT_EQ(segment.ImportDeviceInfo(info, HYBM_IMPORT_RANK_INVALID), BM_OK);
+    ASSERT_EQ(segment.importedDeviceInfo_.count(10U), 1U);
+    EXPECT_EQ(segment.importedDeviceInfo_.at(10U).devicePhyId, 0U);
+}
+#endif
+
+#if defined(ASCEND_NPU)
+TEST_F(HybmAsymmetricSegmentTest, ImportDeviceInfo_DeviceTransport_RejectsInvalidDeviceId)
+{
+    auto options = MakeOptions(HYBM_DOP_TYPE_DEVICE_RDMA, ASCEND_910B);
+    AsymmetricMemSegment segment(options, TEST_ENTITY_ID);
+    InitSegmentBase(segment);
+
+    HbmExportDeviceInfo deviceInfo{};
+    deviceInfo.magic = ENTITY_EXPORT_INFO_MAGIC;
+    deviceInfo.devicePhyId = static_cast<uint32_t>(-1);
+    deviceInfo.rankId = 10U;
+    std::string info(reinterpret_cast<const char *>(&deviceInfo), sizeof(deviceInfo));
+
+    EXPECT_EQ(segment.ImportDeviceInfo(info, HYBM_IMPORT_RANK_INVALID), BM_ERROR);
+    EXPECT_TRUE(segment.importedDeviceInfo_.empty());
+}
+#endif
+
+#if !defined(ASCEND_NPU)
+TEST_F(HybmAsymmetricSegmentTest, Import_UserDramInfo_HostOnlyTransport_IgnoresInvalidDeviceId)
+{
+    auto options = MakeOptions(HYBM_DOP_TYPE_HOST_URMA, ASCEND_950);
+    MemSegment::devicePhyId_ = -1;
+    AsymmetricMemSegment segment(options, TEST_ENTITY_ID);
+    InitSegmentBase(segment);
+
+    UserSliceExportInfo sliceInfo{};
+    sliceInfo.segmentType = SEGMENT_TYPE_USER_DRAM;
+    sliceInfo.gvaOffset = 0x1000000ULL;
+    sliceInfo.size = TEST_SIZE;
+    sliceInfo.rankId = 7U;
+    sliceInfo.devicePhyId = static_cast<uint32_t>(-1);
+    std::string info(reinterpret_cast<const char *>(&sliceInfo), sizeof(sliceInfo));
+    std::vector<std::string> infos = {info};
+
+    void *addresses[1] = {nullptr};
+    EXPECT_EQ(ImportForTest(segment, infos, addresses), BM_OK);
+    EXPECT_EQ(addresses[0], TestAddr(TEST_GVA_BASE + 0x1000000ULL));
+    ASSERT_EQ(segment.rankToRemoteSlices_.count(7U), 1U);
+    EXPECT_EQ(segment.rankToRemoteSlices_.at(7U).at(0)->memType_, HYBM_MEM_TYPE_HOST);
+}
+#endif
+
+#if defined(ASCEND_NPU)
+TEST_F(HybmAsymmetricSegmentTest, Import_DeviceSideSegments_RejectInvalidDeviceId)
+{
+    const hybm_data_op_type deviceOpTypes[] = {HYBM_DOP_TYPE_SDMA, HYBM_DOP_TYPE_AIV_SDMA, HYBM_DOP_TYPE_MTE};
+    for (auto dataOpType : deviceOpTypes) {
+        auto options = MakeOptions(dataOpType, ASCEND_950);
+        AsymmetricMemSegment segment(options, TEST_ENTITY_ID);
+        InitSegmentBase(segment);
+
+        HbmExportDeviceInfo deviceInfo{};
+        deviceInfo.magic = ENTITY_EXPORT_INFO_MAGIC;
+        deviceInfo.devicePhyId = static_cast<uint32_t>(-1);
+        deviceInfo.rankId = 10U;
+        std::string info(reinterpret_cast<const char *>(&deviceInfo), sizeof(deviceInfo));
+        EXPECT_EQ(segment.ImportDeviceInfo(info, HYBM_IMPORT_RANK_INVALID), BM_ERROR)
+            << "dataOpType=" << static_cast<uint32_t>(dataOpType);
+
+        UserSliceExportInfo sliceInfo{};
+        sliceInfo.segmentType = SEGMENT_TYPE_USER_DEV;
+        sliceInfo.size = TEST_SIZE;
+        sliceInfo.rankId = 7U;
+        sliceInfo.devicePhyId = static_cast<uint32_t>(-1);
+        std::string sliceData(reinterpret_cast<const char *>(&sliceInfo), sizeof(sliceInfo));
+        void *addresses[1] = {nullptr};
+        EXPECT_EQ(ImportForTest(segment, {sliceData}, addresses), BM_ERROR)
+            << "dataOpType=" << static_cast<uint32_t>(dataOpType);
+    }
+}
+#endif
+
 TEST_F(HybmAsymmetricSegmentTest, Register_DupAddr_FakeRegister_ReuseSlice)
 {
     auto options = MakeOptions(HYBM_DOP_TYPE_HOST_RDMA, ASCEND_910C);

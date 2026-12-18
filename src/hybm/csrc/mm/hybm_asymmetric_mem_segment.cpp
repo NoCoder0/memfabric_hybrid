@@ -664,6 +664,32 @@ Result AsymmetricMemSegment::Unmap() noexcept
     return BM_NOT_SUPPORTED;
 }
 
+Result AsymmetricMemSegment::PreparePeerDeviceAccess(HbmExportDeviceInfo &deviceInfo) noexcept
+{
+#if !defined(ASCEND_NPU)
+    BM_LOG_INFO("skip device pairing in non-NPU build, rankId="
+                << options_.rankId << " remoteRank=" << deviceInfo.rankId << " peerDev=" << deviceInfo.devicePhyId);
+    deviceInfo.devicePhyId = 0;
+    return BM_OK;
+#else
+    if (deviceInfo.devicePhyId >= MAX_DEVICE_COUNT) {
+        BM_LOG_ERROR("Invalid deviceInfo device id: " << deviceInfo.devicePhyId
+                                                      << ", max: " << static_cast<int>(MAX_DEVICE_COUNT));
+        return BM_ERROR;
+    }
+    // RtEnableP2P 仅本机设备间语义：同机对端才使能本地 P2P；跨机对端走下方 superPodPid 白名单通路
+    if (!CanLocalHostReaches(deviceInfo.superPodId, deviceInfo.serverId, deviceInfo.devicePhyId)) {
+        return BM_OK;
+    }
+    auto ret = EnsurePeerAccess(deviceInfo.devicePhyId);
+    if (ret != BM_OK) {
+        BM_LOG_ERROR("ensure peer access failed, rankId=" << options_.rankId << " remoteRank=" << deviceInfo.rankId
+                                                          << " peerDev=" << deviceInfo.devicePhyId << " ret=" << ret);
+    }
+    return ret;
+#endif
+}
+
 Result AsymmetricMemSegment::ImportDeviceInfo(const std::string &info, uint32_t overrideRank) noexcept
 {
     HbmExportDeviceInfo deviceInfo;
@@ -674,21 +700,9 @@ Result AsymmetricMemSegment::ImportDeviceInfo(const std::string &info, uint32_t 
         return ret;
     }
 
-    if (deviceInfo.devicePhyId >= MAX_DEVICE_COUNT) {
-        BM_LOG_ERROR("Invalid deviceInfo device id: " << deviceInfo.devicePhyId
-                                                      << ", max: " << static_cast<int>(MAX_DEVICE_COUNT));
-        return BM_ERROR;
-    }
-
-    // RtEnableP2P 仅本机设备间语义：同机对端才使能本地 P2P；跨机对端走下方 superPodPid 白名单通路
-    if (CanLocalHostReaches(deviceInfo.superPodId, deviceInfo.serverId, deviceInfo.devicePhyId)) {
-        ret = EnsurePeerAccess(deviceInfo.devicePhyId);
-        if (ret != BM_OK) {
-            BM_LOG_ERROR("ensure peer access failed, rankId=" << options_.rankId << " remoteRank=" << deviceInfo.rankId
-                                                              << " peerDev=" << deviceInfo.devicePhyId
-                                                              << " ret=" << ret);
-            return ret;
-        }
+    ret = PreparePeerDeviceAccess(deviceInfo);
+    if (ret != BM_OK) {
+        return ret;
     }
     std::unique_lock<std::mutex> uniqueLock{mutex_};
     if (options_.shared) {
@@ -722,11 +736,15 @@ Result AsymmetricMemSegment::ImportSliceInfo(const std::string &info, MemSlicePt
         return ret;
     }
 
+#if defined(ASCEND_NPU)
     if (sliceInfo.devicePhyId >= MAX_DEVICE_COUNT) {
         BM_LOG_ERROR("Invalid sliceInfo device id: " << sliceInfo.devicePhyId
                                                      << ", max: " << static_cast<int>(MAX_DEVICE_COUNT));
         return BM_ERROR;
     }
+#else
+    sliceInfo.devicePhyId = 0;
+#endif
 
     if (overrideRank != HYBM_IMPORT_RANK_INVALID) {
         // trans 场景 rank 覆盖：导出端 gva 布局为 gvaOffset = origin + rankId * maxSize + delta，
