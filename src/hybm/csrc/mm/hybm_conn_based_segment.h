@@ -154,11 +154,11 @@ public:
     {
         return clusterRole_ == HYBM_CLUSTER_ROLE_PROXY;
     }
-    // 独立部署且协议里没有 host_shm 位（单层 device_rdma 或 device_rdma:device_rdma）时，同机 Provider 也改走
-    // RDMA（A2 场景）；显式配置 host_shm（如 A5 的 host_shm:device_urma）或其他组合时保留原有同机 SHM 行为。
+    // 独立部署且没有显式 host_shm 位时，device_rdma / host_rdma 同机也走 RDMA；
+    // device_urma 及其他组合保留原有同机 SHM 行为。
     bool IsSameNodeRdmaPath() const noexcept
     {
-        return IsHostCombo() && (options_.dataOpType & HYBM_DOP_TYPE_DEVICE_RDMA) != 0U &&
+        return IsHostCombo() && (options_.dataOpType & (HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_HOST_RDMA)) != 0U &&
                (options_.dataOpType & HYBM_DOP_TYPE_DEVICE_URMA) == 0U &&
                (options_.dataOpType & HYBM_DOP_TYPE_HOST_SHM) == 0U;
     }

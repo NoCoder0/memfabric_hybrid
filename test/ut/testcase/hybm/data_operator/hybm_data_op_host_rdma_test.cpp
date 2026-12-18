@@ -882,7 +882,7 @@ TEST_F(HybmDataOpHostRdmaTest, test_inner_batch_read_rh2lh_indirect)
     ASSERT_TRUE(ret == BM_OK || ret == BM_MALLOC_FAILED);
 }
 
-TEST_F(HybmDataOpHostRdmaTest, StandaloneRegisteredHbmWritesDirectlyAndReadsViaSwap)
+TEST_F(HybmDataOpHostRdmaTest, StandaloneRegisteredHbmWritesAndReadsDirectly)
 {
     void *hbm[] = {reinterpret_cast<void *>(0x1000), reinterpret_cast<void *>(0x2000)};
     void *remote[] = {reinterpret_cast<void *>(0x8000), reinterpret_cast<void *>(0x9000)};
@@ -912,24 +912,14 @@ TEST_F(HybmDataOpHostRdmaTest, StandaloneRegisteredHbmWritesDirectlyAndReadsViaS
     EXPECT_TRUE(aclCopies.empty());
     const auto registrationChecks = manager->queryHasRegisteredCount;
     ASSERT_EQ(dataOp_->BatchDataCopy(read, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, readOptions), BM_OK);
-    EXPECT_EQ(manager->queryHasRegisteredCount, registrationChecks);
+    EXPECT_EQ(manager->queryHasRegisteredCount, registrationChecks + read.batchSize);
     EXPECT_EQ(manager->readRemoteBatchAsyncCount, 0U);
-    ASSERT_EQ(manager->readDestinations.size(), read.batchSize);
-    ASSERT_EQ(aclCopies.size(), read.batchSize);
-    const auto &swap = manager->registeredRegion;
-    for (size_t i = 0; i < read.batchSize; ++i) {
-        const auto addr = manager->readDestinations[i];
-        ASSERT_GE(swap.size, sizes[i]);
-        ASSERT_GE(addr, swap.addr);
-        EXPECT_LE(addr - swap.addr, swap.size - sizes[i]);
-        EXPECT_EQ(aclCopies[i].src, reinterpret_cast<const void *>(addr));
-        EXPECT_EQ(aclCopies[i].dst, hbm[i]);
-        EXPECT_EQ(aclCopies[i].size, sizes[i]);
-        EXPECT_EQ(aclCopies[i].kind, ock::mf::ACL_MEMCPY_HOST_TO_DEVICE);
-    }
+    EXPECT_EQ(manager->readRemoteAsyncCount, read.batchSize);
+    EXPECT_EQ(manager->readDestinations, hbmAddrs);
+    EXPECT_TRUE(aclCopies.empty());
 }
 
-TEST_F(HybmDataOpHostRdmaTest, ReadFallsBackOnlyForRemainingRegisteredBuffers)
+TEST_F(HybmDataOpHostRdmaTest, StandaloneReadDirectUsesRegisteredLocalBuffers)
 {
     class ReadTransport : public StandaloneTransportMock {
     public:
@@ -960,15 +950,19 @@ TEST_F(HybmDataOpHostRdmaTest, ReadFallsBackOnlyForRemainingRegisteredBuffers)
 
     manager->queryHasRegisteredResult = true;
     ASSERT_EQ(dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_OK);
-    EXPECT_EQ(manager->checked, (std::vector<uint64_t>{reinterpret_cast<uint64_t>(dst[1])}));
+    EXPECT_EQ(manager->checked,
+              (std::vector<uint64_t>{reinterpret_cast<uint64_t>(dst[0]), reinterpret_cast<uint64_t>(dst[1])}));
     EXPECT_EQ(manager->readRemoteAsyncCount, 2U);
-    EXPECT_EQ(manager->synchronizeCount, 2U);
+    EXPECT_EQ(manager->synchronizeCount, 1U);
 
     manager->checked.clear();
     manager->queryHasRegisteredResult = false;
     EXPECT_EQ(dataOp_->BatchDataCopy(params, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE, options), BM_INVALID_PARAM);
-    EXPECT_EQ(manager->checked, (std::vector<uint64_t>{reinterpret_cast<uint64_t>(dst[1])}));
+    EXPECT_EQ(manager->checked,
+              (std::vector<uint64_t>{reinterpret_cast<uint64_t>(dst[0]), reinterpret_cast<uint64_t>(dst[1]),
+                                     reinterpret_cast<uint64_t>(dst[1])}));
     EXPECT_EQ(manager->readRemoteAsyncCount, 3U);
+    EXPECT_EQ(manager->synchronizeCount, 3U);
 }
 
 TEST_F(HybmDataOpHostRdmaTest, DirectWriteWaitsForSubmittedPrefixOnError)

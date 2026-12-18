@@ -877,16 +877,8 @@ Result HostDataOpRDMA::BatchCopyGH2LD(void **destinations, void **sources, const
     ExtOptions tmpOptions = options;
     std::unordered_map<uint32_t, CopyDescriptor> registered{};
     std::unordered_map<uint32_t, CopyDescriptor> localed{};
-    std::unordered_map<uint32_t, CopyDescriptor> swapReads{};
-    if (standaloneTransport_ != nullptr && options.srcRankId != rankId_ && batchSize != 0) {
-        // Keep the remote batch in order. Check HBM registration only if swap is unavailable.
-        auto &batch = swapReads[options.srcRankId];
-        batch.localAddrs.assign(destinations, destinations + batchSize);
-        batch.globalAddrs.assign(sources, sources + batchSize);
-        batch.counts.assign(counts, counts + batchSize);
-    } else {
-        ClassifyDataAddr(sources, destinations, counts, batchSize, registered, localed, swapReads, options.srcRankId);
-    }
+    std::unordered_map<uint32_t, CopyDescriptor> notRegistered{};
+    ClassifyDataAddr(sources, destinations, counts, batchSize, registered, localed, notRegistered, options.srcRankId);
 
     for (auto &it : localed) {
         tmpOptions.srcRankId = it.first;
@@ -908,7 +900,7 @@ Result HostDataOpRDMA::BatchCopyGH2LD(void **destinations, void **sources, const
         }
     }
 
-    for (auto &it : swapReads) {
+    for (auto &it : notRegistered) {
         ret = BatchReadRH2LD(it.first, it.second, options);
         if (ret != BM_OK) {
             BM_LOG_ERROR("Failed to read remote host to local device, ret: " << ret << " localRankId: " << rankId_

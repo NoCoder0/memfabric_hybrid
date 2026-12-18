@@ -353,9 +353,9 @@ static int32_t SmemBmFillNodeIdentity(const SmemBmEntryManager &manager, hybm_op
 
 static bool SmemBmNeedsLocalShm(bool isStandalone, uint32_t dataOpType)
 {
-    // 纯 device_rdma 的独立部署表示同机也走 RDMA（A2），不补 host_shm；
-    // URMA/HOST_RDMA 仍保留本地 host_shm 数据面（A5 等）。
-    constexpr uint32_t localShmRequiredMask = SMEMB_DATA_OP_DEVICE_URMA | SMEMB_DATA_OP_HOST_RDMA;
+    // device_rdma / host_rdma 的独立部署同机也走 RDMA，不补 host_shm；
+    // URMA 仍保留本地 host_shm 数据面（A5 等）。
+    constexpr uint32_t localShmRequiredMask = SMEMB_DATA_OP_DEVICE_URMA;
     return isStandalone && (dataOpType & SMEMB_DATA_OP_HOST_SHM) == 0U && (dataOpType & localShmRequiredMask) != 0U;
 }
 

@@ -1374,7 +1374,7 @@ bool MemEntityDefault::IsLocalCopyAddress(void *addr, const HybmConnBasedSegment
 bool MemEntityDefault::IsStandaloneRdmaOnly() const noexcept
 {
     return options_.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE &&
-           (options_.bmDataOpType & HYBM_DOP_TYPE_DEVICE_RDMA) != 0U &&
+           (options_.bmDataOpType & (HYBM_DOP_TYPE_DEVICE_RDMA | HYBM_DOP_TYPE_HOST_RDMA)) != 0U &&
            (options_.bmDataOpType & HYBM_DOP_TYPE_DEVICE_URMA) == 0U &&
            (options_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) == 0U;
 }

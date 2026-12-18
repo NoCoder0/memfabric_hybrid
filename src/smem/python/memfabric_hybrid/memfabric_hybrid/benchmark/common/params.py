@@ -396,8 +396,8 @@ def _validate_standalone_dram(params):
 
 def _validate_standalone_host_nic(params):
     # The Provider publishes its HCOM listen address from --nic, and both sides bind the HCOM service to it.
-    # Require a concrete local IPv4 address even for a single-machine run: only the cross-machine run actually
-    # exercises host_rdma, while the single-machine run accesses the local Provider through HOST_SHM.
+    # Require a concrete local IPv4 address even for a single-machine run: both the single-machine and
+    # cross-machine runs exercise host_rdma.
     if not (params.is_standalone and params.protocol == "host_rdma"):
         return
     endpoint = urlsplit(params.nic)
