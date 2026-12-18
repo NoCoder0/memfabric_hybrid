@@ -489,6 +489,77 @@ TEST(HcomTransportManagerTest, CheckTransportOptionsValidNicBuildsLocalNic)
     EXPECT_EQ(mgr->localNic_, "tcp://127.0.0.1:2049");
 }
 
+TEST(HcomTransportManagerTest, CheckTransportOptionsUbcJettyDerivedFromSlot)
+{
+    auto blocker = std::make_shared<HcomTransportManager>();
+    ASSERT_TRUE(blocker->BindSlot());
+    auto mgr = std::make_shared<HcomTransportManager>();
+    ASSERT_TRUE(mgr->BindSlot());
+    TransportOptions opts{};
+    opts.scene = HYBM_SCENE_TRANS;
+    opts.rankCount = 1024;
+    opts.protocol = HYBM_DOP_TYPE_HOST_URMA;
+    opts.nic = "ubc://4245:4944:0000:0000:0000:0000:0100:0000";
+
+    opts.rankId = 1023;
+    const auto sendRc = mgr->CheckTransportOptions(opts);
+    const uint32_t sendPort = mgr->hcomAutoPort_;
+    opts.rankId = 0;
+    const auto recvRc = mgr->CheckTransportOptions(opts);
+    const uint32_t recvPort = mgr->hcomAutoPort_;
+    const std::string localNic = mgr->localNic_;
+    const std::string localIp = mgr->localIp_;
+    const size_t slot = mgr->slot_;
+    const size_t blockerSlot = blocker->slot_;
+    mgr->ReleaseSlot();
+    blocker->ReleaseSlot();
+
+    ASSERT_EQ(sendRc, BM_OK);
+    ASSERT_EQ(recvRc, BM_OK);
+    std::string nicProtocol;
+    std::string nicIp;
+    uint32_t nicBasePort = 0;
+    ASSERT_EQ(HostHcomHelper::AnalysisNic(opts.nic, nicProtocol, nicIp, nicBasePort), BM_OK);
+    EXPECT_NE(slot, blockerSlot);
+    EXPECT_NE(slot, 0U);
+    EXPECT_EQ(localIp, "4245:4944:0000:0000:0000:0000:0100:0000");
+    EXPECT_EQ(sendPort, recvPort);
+    EXPECT_EQ(sendPort, nicBasePort + static_cast<uint32_t>(slot));
+    EXPECT_GE(sendPort, 4U);
+    EXPECT_LT(sendPort, 1024U);
+    EXPECT_EQ(localNic, "ubc://4245:4944:0000:0000:0000:0000:0100:0000:" + std::to_string(sendPort));
+}
+
+TEST(HcomTransportManagerTest, CheckTransportOptionsUbcJettyKeepsRankOutsideTrans)
+{
+    auto mgr = std::make_shared<HcomTransportManager>();
+    ASSERT_TRUE(mgr->BindSlot());
+    TransportOptions opts{};
+    opts.rankCount = 4;
+    opts.protocol = HYBM_DOP_TYPE_HOST_URMA;
+    opts.nic = "ubc://4245:4944:0000:0000:0000:0000:0100:0000";
+
+    opts.rankId = 1;
+    ASSERT_EQ(mgr->CheckTransportOptions(opts), BM_OK);
+    EXPECT_EQ(mgr->hcomAutoPort_, 513U);
+    opts.rankId = 2;
+    ASSERT_EQ(mgr->CheckTransportOptions(opts), BM_OK);
+    EXPECT_EQ(mgr->hcomAutoPort_, 514U);
+    mgr->ReleaseSlot();
+}
+
+TEST(HcomTransportManagerTest, CheckTransportOptionsTransUbcRejectsInvalidSlot)
+{
+    auto mgr = std::make_shared<HcomTransportManager>();
+    TransportOptions opts{};
+    opts.scene = HYBM_SCENE_TRANS;
+    opts.rankCount = 1024;
+    opts.protocol = HYBM_DOP_TYPE_HOST_URMA;
+    opts.nic = "ubc://4245:4944:0000:0000:0000:0000:0100:0000";
+
+    EXPECT_EQ(mgr->CheckTransportOptions(opts), BM_ERROR);
+}
+
 TEST(HcomTransportManagerTest, EndPointBrokenValidPayloadDisconnectsChannel)
 {
     auto mgr = std::make_shared<HcomTransportManager>();

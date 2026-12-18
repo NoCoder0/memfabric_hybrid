@@ -1077,7 +1077,8 @@ Result HcomTransportManager::CheckTransportOptions(const TransportOptions &optio
         BM_LOG_ERROR("Failed to check nic, nic: " << options.nic << " ret: " << ret);
         return ret;
     }
-    // The auto port is basePort + rank index: leave room for every rank below rankCount plus the retry increments.
+    // The auto port is basePort + rank index (basePort + transport slot for TRANS UBC): leave room for every rank
+    // below rankCount plus the retry increments.
     constexpr uint32_t CONST_MAX_PORT = std::numeric_limits<uint16_t>::max();
     if (options.rankCount == 0) {
         BM_LOG_ERROR("invalid rankCount 0, base port: " << basePort << " nic: " << options.nic);
@@ -1089,9 +1090,16 @@ Result HcomTransportManager::CheckTransportOptions(const TransportOptions &optio
                                   << " rank ports and the port retry window, nic: " << options.nic);
         return BM_INVALID_PARAM;
     }
-    hcomAutoPort_ = basePort + options.rankId;
+    const bool ubcNic = protocol == UBC_PROTOCOL_PREFIX;
+    const bool transUbc = ubcNic && options.scene == HYBM_SCENE_TRANS;
+    if (transUbc && slot_ >= MAX_INSTANCES) {
+        BM_LOG_ERROR("invalid hcom transport slot for UBC jetty, slot: " << slot_ << ", nic: " << options.nic);
+        return BM_ERROR;
+    }
+    const uint32_t portOffset = transUbc ? static_cast<uint32_t>(slot_) : options.rankId;
+    hcomAutoPort_ = basePort + portOffset;
     nicProtocol_ = protocol;
-    BM_LOG_INFO("hcom base port: " << basePort << ", hcom auto port with rank: " << hcomAutoPort_);
+    BM_LOG_INFO("hcom base port: " << basePort << ", hcom auto port: " << hcomAutoPort_);
     localNic_ = protocol + localIp_ + ":" + std::to_string(hcomAutoPort_);
     return BM_OK;
 }
