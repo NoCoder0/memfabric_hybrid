@@ -40,7 +40,12 @@ repos:
     rev: v0.14.14
     hooks:
       - id: ruff-check
-        # 临时跳过 ruff-check，待存量问题修复后恢复
+        name: Ruff (undefined names)
+        alias: ruff-undefined-names
+        args: ["--config", "pre-commit/pyproject.toml", "--select", "F821,F822,F823", "--output-format", "github"]
+        types: [python]
+      - id: ruff-check
+        # 存量问题清理前，完整规则集仍通过 manual 阶段执行
         stages: [manual]
         args:
           [
