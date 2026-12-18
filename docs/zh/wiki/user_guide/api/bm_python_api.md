@@ -211,7 +211,7 @@ def create2(
 |flags|预留参数|
 |shm_fd|共享内存文件描述符，默认-1（不使用）|
 |tag|当前 rank 所属的 tag，默认空字符串并使用内部默认 tag；非空值只能包含字母、数字和下划线，长度不超过 30|
-|tag_op_info|tag 间的数据通路配置，默认空字符串；格式为 `tag1:OP_TYPE:tag2`，多条配置使用逗号分隔|
+|tag_op_info|分层协议串，默认空字符串，冒号分隔，例如：`device_sdma:device_rdma`；为空时使用 `dataOpType`。`deployment_mode` 为 `IN_PROCESS` 时仅支持 `device_sdma:device_rdma`。|
 |deployment_mode|本地服务部署模式，默认BmDeploymentMode.IN_PROCESS|
 |返回值|BigMemory对象|
 

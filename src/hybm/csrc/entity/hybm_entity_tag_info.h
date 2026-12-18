@@ -54,7 +54,7 @@ public:
     static std::string GetOpTypeStr(hybm_data_op_type opType);
 
 private:
-    Result ParseLayerProtocol(const std::string &protocol, std::vector<hybm_data_op_type> &layers);
+    Result ParseLayerProtocol(const std::string &protocol, std::vector<hybm_data_op_type> &layers, bool allowAllLayers);
     static bool IsLayerLayoutCompatible(const std::vector<hybm_data_op_type> &left,
                                         const std::vector<hybm_data_op_type> &right);
 

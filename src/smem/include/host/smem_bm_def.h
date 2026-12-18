@@ -135,7 +135,8 @@ typedef struct {
     bool enable56BitsGva;            /* Enable 56-bit GVA when total addr space exceeds 32TB. */
     uint32_t flags;                  /* optional flags, default 0 */
     char tag[32];                    /* tag of bm, eg:tag_1 */
-    char tagOpInfo[256];             /* optype of tag to tag, eg: tag1:DEVICE_SDMA:tag1,tag1:DEVICE_RDMA:tag2 */
+    char tagOpInfo[256];             /* layer protocol string, eg: device_sdma:device_rdma; empty uses dataOpType;
+                                        in-process mode only supports device_sdma:device_rdma */
     int dramShmFd;
     smem_bm_deployment_mode deploymentMode; /* deployment mode, default SMEM_BM_DEPLOYMENT_MODE_IN_PROCESS */
 } smem_bm_create_option_t;

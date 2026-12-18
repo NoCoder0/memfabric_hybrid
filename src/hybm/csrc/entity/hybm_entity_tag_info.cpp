@@ -31,6 +31,9 @@ static const std::map<std::string, hybm_data_op_type> str2OpTypeMap = {
     {"AIV_SDMA", HYBM_DOP_TYPE_AIV_SDMA},       {"aiv_sdma", HYBM_DOP_TYPE_AIV_SDMA},
 };
 
+static constexpr std::array<hybm_data_op_type, 2> kSupportedLayerProtocols = {HYBM_DOP_TYPE_SDMA,
+                                                                              HYBM_DOP_TYPE_DEVICE_RDMA};
+
 static std::vector<std::string> SplitLayerProtocols(const std::string &protocol)
 {
     std::vector<std::string> segments;
@@ -56,14 +59,15 @@ Result HybmEntityTagInfo::TagInfoInit(const hybm_options &option)
         return BM_OK;
     }
     std::vector<hybm_data_op_type> layers;
-    auto layerRet = ParseLayerProtocol(protocol, layers);
+    auto layerRet = ParseLayerProtocol(protocol, layers, option.deploymentMode == HYBM_DEPLOYMENT_MODE_STANDALONE);
     if (layerRet != BM_OK) {
         return layerRet;
     }
     return AddRankLayers(option.rankId, layers);
 }
 
-Result HybmEntityTagInfo::ParseLayerProtocol(const std::string &protocol, std::vector<hybm_data_op_type> &parsed)
+Result HybmEntityTagInfo::ParseLayerProtocol(const std::string &protocol, std::vector<hybm_data_op_type> &parsed,
+                                             bool allowAllLayers)
 {
     const auto segments = SplitLayerProtocols(protocol);
     parsed.reserve(segments.size());
@@ -86,6 +90,14 @@ Result HybmEntityTagInfo::ParseLayerProtocol(const std::string &protocol, std::v
                                              [](hybm_data_op_type opType) { return opType != HYBM_DOP_TYPE_DEFAULT; });
     if (!hasEnabledLayer) {
         BM_LOG_ERROR("Protocol layer config has no enabled layer, protocol:" << protocol);
+        parsed.clear();
+        return BM_INVALID_PARAM;
+    }
+    const bool isSupported = parsed.size() == kSupportedLayerProtocols.size() &&
+                             std::equal(parsed.begin(), parsed.end(), kSupportedLayerProtocols.begin());
+    if (!allowAllLayers && !isSupported) {
+        BM_LOG_ERROR(
+            "Unsupported protocol layer config, only device_sdma:device_rdma is supported, protocol:" << protocol);
         parsed.clear();
         return BM_INVALID_PARAM;
     }

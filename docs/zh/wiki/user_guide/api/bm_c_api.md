@@ -344,7 +344,7 @@ smem_bm_t smem_bm_create2(uint32_t id, const smem_bm_create_option_t *option);
 | enable56BitsGva     | 当总地址空间超过32TB时启用56位GVA                                                                                                                                                                                          |
 | flags               | 可选标志，默认0                                                                                                                                                                                                       |
 | tag                 | BM的标识tag，例如：tag_1                                                                                                                                                                                              |
-| tagOpInfo           | tag间的操作类型，例如：tag1:DEVICE_SDMA:tag1,tag1:DEVICE_RDMA:tag2                                                                                                                                                       |
+| tagOpInfo           | 分层协议串，冒号分隔，例如：`device_sdma:device_rdma`；为空时使用 `dataOpType`。`deploymentMode` 为 `IN_PROCESS` 时仅支持 `device_sdma:device_rdma`。                                                                                                  |
 | dramShmFd           | DRAM共享内存文件描述符                                                                                                                                                                                                  |
 | deploymentMode      | 本地服务部署模式，默认SMEM_BM_DEPLOYMENT_MODE_IN_PROCESS；SMEM_BM_DEPLOYMENT_MODE_STANDALONE表示独立部署                                                                                 |
 

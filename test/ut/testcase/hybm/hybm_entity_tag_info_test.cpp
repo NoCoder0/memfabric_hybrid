@@ -43,7 +43,7 @@ TEST_F(HybmEntityTagInfoTest, TagInfoInit)
     std::string tagStr = "test";
     memset(opt.tag, 0, sizeof(opt.tag));
     memcpy(opt.tag, tagStr.c_str(), tagStr.size());
-    std::string tagOpStr = "DEVICE_SDMA";
+    std::string tagOpStr = "DEVICE_SDMA:DEVICE_RDMA";
     memset(opt.tagOpInfo, 0, sizeof(opt.tagOpInfo));
     memcpy(opt.tagOpInfo, tagOpStr.c_str(), tagOpStr.size());
     opt.rankCount = 4; // 4
@@ -82,7 +82,7 @@ TEST_F(HybmEntityTagInfoTest, TagInfoInit_EmptyTag_DefaultsToDefault)
     EXPECT_EQ(info->TagInfoInit(opt), BM_OK);
 }
 
-TEST_F(HybmEntityTagInfoTest, TagInfoInit_EmptySegment_ParsesAsEmptyLayer)
+TEST_F(HybmEntityTagInfoTest, TagInfoInit_EmptySegment_Rejected)
 {
     hybm_options opt{};
     opt.rankCount = 4; // 4
@@ -90,11 +90,8 @@ TEST_F(HybmEntityTagInfoTest, TagInfoInit_EmptySegment_ParsesAsEmptyLayer)
     std::string protocol = ":HOST_SHM";
     memcpy(opt.tagOpInfo, protocol.c_str(), protocol.size() + 1);
     auto info = std::make_unique<HybmEntityTagInfo>();
-    EXPECT_EQ(info->TagInfoInit(opt), BM_OK);
-    const auto layers = info->GetLayersForRank(0);
-    ASSERT_EQ(layers.size(), 2U);
-    EXPECT_EQ(layers.front(), HYBM_DOP_TYPE_DEFAULT);
-    EXPECT_EQ(layers.back(), HYBM_DOP_TYPE_HOST_SHM);
+    EXPECT_EQ(info->TagInfoInit(opt), BM_INVALID_PARAM);
+    EXPECT_TRUE(info->GetLayersForRank(0).empty());
 }
 
 TEST_F(HybmEntityTagInfoTest, TagInfoInit_AllEmptySegments_ReturnsInvalid)
@@ -107,7 +104,51 @@ TEST_F(HybmEntityTagInfoTest, TagInfoInit_AllEmptySegments_ReturnsInvalid)
     EXPECT_EQ(info->TagInfoInit(opt), BM_INVALID_PARAM);
 }
 
-TEST_F(HybmEntityTagInfoTest, TagInfoInit_TrailingEmptySegment_ParsesAsEmptyLayer)
+TEST_F(HybmEntityTagInfoTest, TagInfoInit_SupportedLayerProtocols)
+{
+    hybm_options opt{};
+    opt.rankCount = 4;
+    opt.rankId = 1;
+    std::string protocol = "DEVICE_SDMA:DEVICE_RDMA";
+    memcpy(opt.tagOpInfo, protocol.c_str(), protocol.size() + 1);
+    auto info = std::make_unique<HybmEntityTagInfo>();
+    ASSERT_EQ(info->TagInfoInit(opt), BM_OK);
+
+    const auto layers = info->GetLayersForRank(1);
+    ASSERT_EQ(layers.size(), 2U);
+    EXPECT_EQ(layers.front(), HYBM_DOP_TYPE_SDMA);
+    EXPECT_EQ(layers.back(), HYBM_DOP_TYPE_DEVICE_RDMA);
+}
+
+TEST_F(HybmEntityTagInfoTest, TagInfoInit_UnsupportedLayerProtocols_Rejected)
+{
+    for (const std::string protocol :
+         {"device_rdma:device_sdma", "device_sdma", "device_sdma:device_rdma:host_rdma", "device_sdma::device_rdma"}) {
+        hybm_options opt{};
+        opt.rankCount = 4;
+        opt.rankId = 0;
+        memcpy(opt.tagOpInfo, protocol.c_str(), protocol.size() + 1);
+        auto info = std::make_unique<HybmEntityTagInfo>();
+        EXPECT_EQ(info->TagInfoInit(opt), BM_INVALID_PARAM);
+        EXPECT_TRUE(info->GetLayersForRank(0).empty());
+    }
+}
+
+TEST_F(HybmEntityTagInfoTest, TagInfoInit_StandaloneAllowsOtherLayerProtocols)
+{
+    for (const std::string protocol : {"host_rdma", "host_rdma:device_rdma", "device_urma"}) {
+        hybm_options opt{};
+        opt.rankCount = 4;
+        opt.rankId = 0;
+        opt.deploymentMode = HYBM_DEPLOYMENT_MODE_STANDALONE;
+        memcpy(opt.tagOpInfo, protocol.c_str(), protocol.size() + 1);
+        auto info = std::make_unique<HybmEntityTagInfo>();
+        ASSERT_EQ(info->TagInfoInit(opt), BM_OK);
+        EXPECT_FALSE(info->GetLayersForRank(0).empty());
+    }
+}
+
+TEST_F(HybmEntityTagInfoTest, TagInfoInit_TrailingEmptySegment_Rejected)
 {
     hybm_options opt{};
     opt.rankCount = 4;
@@ -115,25 +156,15 @@ TEST_F(HybmEntityTagInfoTest, TagInfoInit_TrailingEmptySegment_ParsesAsEmptyLaye
     std::string protocol = "HOST_SHM:DEVICE_RDMA:";
     memcpy(opt.tagOpInfo, protocol.c_str(), protocol.size() + 1);
     auto info = std::make_unique<HybmEntityTagInfo>();
-    EXPECT_EQ(info->TagInfoInit(opt), BM_OK);
-    const auto layers = info->GetLayersForRank(0);
-    ASSERT_EQ(layers.size(), 3U);
-    EXPECT_EQ(layers.front(), HYBM_DOP_TYPE_HOST_SHM);
-    EXPECT_EQ(layers[1], HYBM_DOP_TYPE_DEVICE_RDMA);
-    EXPECT_EQ(layers.back(), HYBM_DOP_TYPE_DEFAULT);
+    EXPECT_EQ(info->TagInfoInit(opt), BM_INVALID_PARAM);
+    EXPECT_TRUE(info->GetLayersForRank(0).empty());
 }
 
 TEST_F(HybmEntityTagInfoTest, GetRank2RankLayers_SkipsEmptyLayer)
 {
-    hybm_options opt{};
-    opt.rankCount = 4; // 4
-    opt.rankId = 0;    // 0
-    std::string protocol = ":HOST_SHM";
-    memcpy(opt.tagOpInfo, protocol.c_str(), protocol.size() + 1);
     auto info = std::make_unique<HybmEntityTagInfo>();
-    ASSERT_EQ(info->TagInfoInit(opt), BM_OK);
-
-    EXPECT_EQ(info->AddRankLayers(1, {HYBM_DOP_TYPE_DEFAULT, HYBM_DOP_TYPE_HOST_SHM}), BM_OK);
+    ASSERT_EQ(info->AddRankLayers(0, {HYBM_DOP_TYPE_DEFAULT, HYBM_DOP_TYPE_HOST_SHM}), BM_OK);
+    ASSERT_EQ(info->AddRankLayers(1, {HYBM_DOP_TYPE_DEFAULT, HYBM_DOP_TYPE_HOST_SHM}), BM_OK);
 
     const auto layers = info->GetRank2RankLayers(0, 1);
     ASSERT_EQ(layers.size(), 1U);
@@ -142,28 +173,17 @@ TEST_F(HybmEntityTagInfoTest, GetRank2RankLayers_SkipsEmptyLayer)
 
 TEST_F(HybmEntityTagInfoTest, AddRankLayers_AcceptsDifferentEmptyPosition)
 {
-    hybm_options opt{};
-    opt.rankCount = 4; // 4
-    opt.rankId = 0;    // 0
-    std::string protocol = ":HOST_SHM";
-    memcpy(opt.tagOpInfo, protocol.c_str(), protocol.size() + 1);
     auto info = std::make_unique<HybmEntityTagInfo>();
-    ASSERT_EQ(info->TagInfoInit(opt), BM_OK);
-
-    EXPECT_EQ(info->AddRankLayers(1, {HYBM_DOP_TYPE_HOST_RDMA, HYBM_DOP_TYPE_HOST_SHM}), BM_OK);
+    ASSERT_EQ(info->AddRankLayers(0, {HYBM_DOP_TYPE_DEFAULT, HYBM_DOP_TYPE_HOST_SHM}), BM_OK);
+    ASSERT_EQ(info->AddRankLayers(1, {HYBM_DOP_TYPE_HOST_RDMA, HYBM_DOP_TYPE_HOST_SHM}), BM_OK);
 }
 
 TEST_F(HybmEntityTagInfoTest, GetRank2RankLayers_MatchesCommonLayerWhenFirstLayerDiffers)
 {
-    hybm_options opt{};
-    opt.rankCount = 4; // 4
-    opt.rankId = 0;    // 0
-    std::string protocol = "DEVICE_RDMA:HOST_RDMA:HOST_SHM";
-    memcpy(opt.tagOpInfo, protocol.c_str(), protocol.size() + 1);
     auto info = std::make_unique<HybmEntityTagInfo>();
-    ASSERT_EQ(info->TagInfoInit(opt), BM_OK);
-
-    EXPECT_EQ(info->AddRankLayers(1, {HYBM_DOP_TYPE_DEVICE_URMA, HYBM_DOP_TYPE_HOST_RDMA, HYBM_DOP_TYPE_HOST_SHM}),
+    ASSERT_EQ(info->AddRankLayers(0, {HYBM_DOP_TYPE_DEVICE_RDMA, HYBM_DOP_TYPE_HOST_RDMA, HYBM_DOP_TYPE_HOST_SHM}),
+              BM_OK);
+    ASSERT_EQ(info->AddRankLayers(1, {HYBM_DOP_TYPE_DEVICE_URMA, HYBM_DOP_TYPE_HOST_RDMA, HYBM_DOP_TYPE_HOST_SHM}),
               BM_OK);
 
     const auto layers = info->GetRank2RankLayers(0, 1);
