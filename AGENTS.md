@@ -5,6 +5,7 @@
 - **默认**：`bash script/build_and_pack_run.sh` → RELEASE，Python ON，XPU_TYPE=NPU。
 - **Debug**：`bash script/build_and_pack_run.sh --build_mode DEBUG`
 - **无加速器**：`bash script/build_and_pack_run.sh --xpu_type NONE --build_hcom ON --build_hcom_rdma OFF`
+- **无加速器 + HOST_URMA**（需具备 UB 环境）：`bash script/build_and_pack_run.sh --xpu_type NONE --build_hcom ON --build_hcom_rdma OFF --build_hcom_ub ON`。UB 支持默认关闭，通用无加速器示例不会编入 HOST_URMA。
 - **HCOM + RDMA**：`--build_hcom ON --build_hcom_rdma ON`
 - **etcd 后端**：`--build_etcd_backend ON`
 - **Bazel**：`--build_tool bazel`（CMake 为默认）。
