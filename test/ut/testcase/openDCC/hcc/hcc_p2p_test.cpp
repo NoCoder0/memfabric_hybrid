@@ -18,17 +18,17 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <unistd.h>
-#include "host_rdma_opendcc_transport_manager.h"
 #include "hcc.h"
 #include "hcc_p2p.h"
 #include "genetty.h"
 #include "mf_opendcc_config.h"
 #include "compose_transport_manager.h"
-#include "device_rdma_opendcc_transport_manager.h"
 #include "dl_opendcc_api.h"
 #include "dl_api.h"
 #define private   public
 #define protected public
+#include "host_rdma_opendcc_transport_manager.h"
+#include "device_rdma_opendcc_transport_manager.h"
 #include "hybm_entity_factory.h"
 #include "hybm_conn_based_segment.h"
 #include "hybm_va_manager.h"
@@ -534,7 +534,7 @@ TEST(OpenDccSelectionTest, SelectedBackendFailureDoesNotLoadOriginalLibraries)
     GlobalMockObject::verify();
 }
 
-TEST_F(HccP2pTest, PublicUnregisterRetainsFailedMrSliceAndVaForRetry)
+TEST_F(HccP2pTest, PublicUnregisterReleasesSliceAndVaOnMrDeregistrationFailure)
 {
     if (!OpenDccHostEnabled()) {
         GTEST_SKIP() << "Run with MF_HYBM_RDMA_USE_OPENDCC=1";
@@ -582,15 +582,10 @@ TEST_F(HccP2pTest, PublicUnregisterRetainsFailedMrSliceAndVaForRetry)
     entries.inited_ = true;
     entries.ptr2EntryMap_[reinterpret_cast<uintptr_t>(handle)] = entry;
     deregisterFailures = 1;
-    EXPECT_NE(smem_bm_unregister_user_mem(handle, address), SM_OK);
-    EXPECT_EQ(entry->registedSlice_.size(), 1U);
-    EXPECT_EQ(segment->slices_.size(), 1U);
-    EXPECT_TRUE(entity->transportManager_->QueryHasRegistered(address, local.size()));
-    EXPECT_TRUE(HybmVaManager::GetInstance().FindAllocByVa(address, HVM_HVA).second);
     EXPECT_EQ(smem_bm_unregister_user_mem(handle, address), SM_OK);
     EXPECT_TRUE(entry->registedSlice_.empty());
     EXPECT_TRUE(segment->slices_.empty());
-    EXPECT_FALSE(entity->transportManager_->QueryHasRegistered(address, local.size()));
+    EXPECT_TRUE(entity->transportManager_->QueryHasRegistered(address, local.size()));
     EXPECT_FALSE(HybmVaManager::GetInstance().FindAllocByVa(address, HVM_HVA).second);
     entries.ptr2EntryMap_.erase(reinterpret_cast<uintptr_t>(handle));
     entries.inited_ = wasInitialized;
@@ -679,9 +674,10 @@ TEST_F(HccP2pTest, TwoEntityIdsShareBasePortAndKeepIndependentConnections)
     EXPECT_NE(managers[2]->WriteRemote(1, reinterpret_cast<uint64_t>(buffers[2].data()),
                                        reinterpret_cast<uint64_t>(buffers[3].data()), 32),
               BM_OK);
+    EXPECT_TRUE(managers[2]->GetConnectedProtocols(1).empty());
     states = entry.OnQueryLinkState();
     ASSERT_EQ(states.size(), 1U);
-    EXPECT_EQ(states[0].state, 0);
+    EXPECT_EQ(states[0].state, 4);
     entry.entity_ = nullptr;
     factory.enginesFromAddress_.erase(entities[2].get());
     factory.engines_.erase(111);
@@ -690,8 +686,31 @@ TEST_F(HccP2pTest, TwoEntityIdsShareBasePortAndKeepIndependentConnections)
     }
 }
 
+TEST(OpenDccSelectionTest, SkipHostToHostKeepsDeviceConnections)
+{
+    host::HostRdmaOpenDccTransportManager hostManager;
+    device::DeviceRdmaOpenDccTransportManager deviceManager;
+    hostManager.context_.provider = HOST_RDMA_GENETTY;
+    deviceManager.context_.provider = DEVICE_RDMA_GENETTY;
+    hostManager.options_.rankCount = 3;
+    deviceManager.options_.rankCount = 3;
+    HybmTransPrepareOptions prepare;
+    prepare.options[1].privateData = hostManager.GetPrivateData();
+    prepare.options[2].privateData = deviceManager.GetPrivateData();
+    ASSERT_EQ(hostManager.Prepare(prepare), BM_OK);
+    ASSERT_EQ(deviceManager.Prepare(prepare), BM_OK);
+    EXPECT_FALSE(hostManager.IsMetadataOnlyPeer(1));
+
+    hostManager.skipHostToHost_ = true;
+    deviceManager.skipHostToHost_ = true;
+    EXPECT_TRUE(hostManager.IsMetadataOnlyPeer(1));
+    EXPECT_FALSE(hostManager.IsMetadataOnlyPeer(2));
+    EXPECT_FALSE(deviceManager.IsMetadataOnlyPeer(1));
+    EXPECT_FALSE(deviceManager.IsMetadataOnlyPeer(2));
+}
+
 #if defined(NO_XPU)
-TEST_F(HccP2pTest, HeterogeneousModeKeepsSameProviderPeerOffTheDataPlane)
+TEST_F(HccP2pTest, SkipHostToHostKeepsHostPeerOffTheDataPlane)
 {
     auto tags = std::make_shared<HybmEntityTagInfo>();
     hybm_options entityOptions{};
@@ -705,9 +724,9 @@ TEST_F(HccP2pTest, HeterogeneousModeKeepsSameProviderPeerOffTheDataPlane)
     options.useOpenDcc = true;
     options.nic = "tcp://127.0.0.1:21000";
     setenv("MF_OPENDCC_RDMA_IP", "127.0.0.1", 1);
-    setenv("MF_OPENDCC_HETEROGENEOUS_ONLY", "1", 1);
+    setenv("MF_OPENDCC_SKIP_HOST_TO_HOST", "1", 1);
     const auto opened = manager.OpenDevice(options);
-    unsetenv("MF_OPENDCC_HETEROGENEOUS_ONLY");
+    unsetenv("MF_OPENDCC_SKIP_HOST_TO_HOST");
     ASSERT_EQ(opened, BM_OK);
 
     HybmTransPrepareOptions prepare;

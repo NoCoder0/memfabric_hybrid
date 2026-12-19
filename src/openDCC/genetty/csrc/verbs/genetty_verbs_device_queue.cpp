@@ -149,6 +149,8 @@ Result DeviceVerbsQueue::Import(genetty_link_info_t *info, uint32_t flags) noexc
         return GEN_DEVICE_ERROR;
     }
     if (attr_.pathMtu == 0 && (peer.Type() == HOST_RDMA_GENETTY || aicpu_.Active())) {
+        // TODO: Investigate why RaGetQpAttr returns a zero path MTU after RaTypicalQpModify on A3.
+        // Verify whether querying the A3 port's active_mtu can replace this manual fallback.
         const auto *value = std::getenv("MF_OPENDCC_DEVICE_PATH_MTU");
         const std::string_view configuredMtu = value == nullptr ? "" : value;
         const auto mtu = std::find(DEVICE_PATH_MTUS.begin(), DEVICE_PATH_MTUS.end(), configuredMtu);

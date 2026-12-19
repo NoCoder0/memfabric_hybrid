@@ -47,7 +47,7 @@
 | `tag_op_info` | `DEVICE_SDMA:DEVICE_RDMA` | `:DEVICE_RDMA` |
 | `MF_HYBM_RDMA_USE_OPENDCC` | 1 | 1 |
 | `MF_HYBM_RDMA_USE_HCOMM` | 0 | 0 |
-| `MF_OPENDCC_HETEROGENEOUS_ONLY` | 0，保留跨机 A3 连接 | 1，沿用 Host 同类跳过逻辑 |
+| `MF_OPENDCC_SKIP_HOST_TO_HOST` | 1，对 A3 建链无影响 | 1，仅跳过鲲鹏之间的数据连接 |
 | `MF_OPENDCC_RDMA_IP` | Device provider 沿用设备选择 | 本机 CX7 的 RoCE 地址 |
 | HYBM 最终协议掩码 | `SDMA \| DEVICE_RDMA`，数值 6 | `DEVICE_RDMA`，数值 4 |
 
@@ -230,8 +230,8 @@ tagManager_->SetPeerPath(rank, path);
 ```
 
 - 判断 DEVICE 同机前两端物理卡号都必须有效，未知时走 RDMA。跨机同超节点也走 RDMA。
-  若 A3 进程开启了 `MF_OPENDCC_HETEROGENEOUS_ONLY`，会阻断跨机 A3 建链。建议在新模式下校验该冲突并明确报错。
-  Host 侧仅允许同类跳过，在 `Prepare` 后用已有 `IsMetadataOnlyPeer` 确认策略一致。
+- `MF_OPENDCC_SKIP_HOST_TO_HOST=1` 仅对两端均为 Host 的连接生效。在 `Prepare` 后用已有的
+  `IsMetadataOnlyPeer` 确认 Host 之间只交换元数据。
 - 拟新增 `GetPeerRoute(rank)` 按值返回快照，找不到返回 `UNKNOWN`。写操作复用 Tag 的独占锁，读操作复用共享锁。
   不得持有 Tag 锁调用设备 API、等待建链或再次调用会加同一把锁的函数。相同元数据重复导入保留已有状态，
   活跃 Rank 的身份变化须经过 Remove 后重新 Join。
@@ -468,7 +468,7 @@ Rank 2 的 RDMA 接收 `[1,4]`，Rank 3 的 RDMA 接收 `[3]`。
 | 备选做法 | 取舍 |
 | --- | --- |
 | 继续纯 RDMA | 已有运行方式，保留为对照和回退路径，同机仍占用 QP |
-| 仅两侧开启异构开关 | 同类 QP 都会跳过，不能据此获得 SDMA 地址映射，跨服务器 A3 也会失联 |
+| 仅开启 `MF_OPENDCC_SKIP_HOST_TO_HOST` | 跳过鲲鹏之间的 QP，同机 A3 仍走 RDMA，无法获得 SDMA 地址映射 |
 | 只把 `== DEVICE_RDMA` 改成位测试 | 无法解决子管理器校验、异构内存导入、无 QP 的 SDMA 状态或批量误选 |
 | 两套独立 BM Entity | 各自选路简单，但应用需要维护两套地址和生命周期，偏离单池目标 |
 | 本提案 | 保留单池和原算子，新增模板识别、每对 Rank 的选路和异构范围管理，需联合验证 |
@@ -556,8 +556,8 @@ bash script/build_and_pack_run.sh --xpu_type NONE --build_opendcc ON
 
 部署前保留相同拓扑和相同数据集的纯 RDMA 配置。若 VMM、MR 注册、选路或性能不满足需求，
 停止新请求，等待在途拷贝结束，释放各 Rank 的 BM Entity，全部进程清空 `tag_op_info` 后重启。
-保留 `MF_HYBM_RDMA_USE_OPENDCC=1`，A3 保持 `MF_OPENDCC_HETEROGENEOUS_ONLY=0`，
-鲲鹏保持 1。核对 A3 同机 QP 恢复、所有预期 DRAM 段可读写。若已使用不同实现版本，统一回到原配套版本。
+保留 `MF_HYBM_RDMA_USE_OPENDCC=1` 和 `MF_OPENDCC_SKIP_HOST_TO_HOST=1`。
+核对 A3 同机 QP 恢复、所有预期 DRAM 段可读写。若已使用不同实现版本，统一回到原配套版本。
 本次只提交文档，无运行时迁移。
 
 ## 5. 现有实现依据

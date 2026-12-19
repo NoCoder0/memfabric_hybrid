@@ -388,10 +388,12 @@ int32_t MemEntityDefault::FreeLocalMemory(hybm_mem_slice_t slice, uint32_t flags
         auto ret = transportManager_->UnregisterMemoryRegion(memSlice->vAddress_);
         if (ret != BM_OK) {
             BM_LOG_ERROR("UnregisterMemoryRegion failed, please check input slice.");
-            if (useOpenDcc_ || ((options_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U &&
-                                (options_.bmDataOpType & HYBM_DOP_TYPE_DEVICE_URMA) != 0U)) {
+            if ((options_.bmDataOpType & HYBM_DOP_TYPE_HOST_SHM) != 0U &&
+                (options_.bmDataOpType & HYBM_DOP_TYPE_DEVICE_URMA) != 0U) {
                 return ret;
             }
+            // TODO: Handle openDCC MR deregistration failures. Releasing the slice may leave the MR registered
+            // after the caller loses the slice handle needed for retry.
         }
     }
 
@@ -1962,16 +1964,6 @@ bool MemEntityDefault::SdmaReaches(uint32_t remoteRank) const noexcept
 
 bool MemEntityDefault::QueryDataLinkStates(std::vector<std::pair<uint32_t, bool>> &states) const
 {
-    if (useOpenDcc_) {
-        const auto compose = std::dynamic_pointer_cast<transport::ComposeTransportManager>(transportManager_);
-        const auto device = compose == nullptr ? nullptr : compose->GetTransport(HYBM_DOP_TYPE_DEVICE_RDMA);
-        for (uint32_t rank = 0; rank < options_.rankCount; ++rank) {
-            if (rank != options_.rankId) {
-                states.emplace_back(rank, device != nullptr && !device->GetConnectedProtocols(rank).empty());
-            }
-        }
-        return true;
-    }
     if (providerServer_ != nullptr) {
         const auto peers = providerServer_->GetPeerRanks();
         for (auto rank : peers) {
@@ -1981,6 +1973,7 @@ bool MemEntityDefault::QueryDataLinkStates(std::vector<std::pair<uint32_t, bool>
     }
     const auto conn = std::dynamic_pointer_cast<HybmConnBasedSegment>(dramSegment_);
     if (conn == nullptr || !conn->IsHostProxy()) {
+        // TODO: Report openDCC data link failures to GM and support reconnection for regular BM entities.
         return false;
     }
     const auto compose = std::dynamic_pointer_cast<transport::ComposeTransportManager>(transportManager_);

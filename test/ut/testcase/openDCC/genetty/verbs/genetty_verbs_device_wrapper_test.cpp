@@ -10,6 +10,7 @@
  * See the Mulan PSL v2 for more details.
  */
 #include <gtest/gtest.h>
+#include <mockcpp/mockcpp.hpp>
 
 #include <arpa/inet.h>
 #include <memory>
@@ -23,7 +24,9 @@
 #undef protected
 
 #include "genetty.h"
+#include "mf_env_util.h"
 #include "mock_device_ts.h"
+#include "verbs/genetty_verbs_info.h"
 #include "verbs/genetty_verbs_types.h"
 #include "genetty_info_types.h"
 #include "under_api/genetty_dl_api.h"
@@ -218,11 +221,22 @@ void InstallDeviceMocks()
     HccpApi::RaRdevDeinit_ptr = CloseRdev;
 }
 
+TEST(VerbsProviderDispatchTest, AicpuFollowsDeviceRdmaSetting)
+{
+    const auto *setting = std::getenv("MF_HYBM_RDMA_USE_AICPU");
+    if (setting == nullptr) {
+        setting = std::getenv("HYBM_RDMA_USE_AICPU");
+    }
+    const auto enabled = mf::MfEnvUtil::GetOptionalUintOrDefault(setting == nullptr ? "" : setting, 1U) != 0U;
+    EXPECT_EQ(UseDeviceAicpu(), enabled);
+}
+
 class DeviceRdmaContextTest : public testing::Test {
 protected:
     void SetUp() override
     {
         ASSERT_EQ(DeviceRdmaContext::PENDING_CLEANUP, nullptr);
+        MOCKER(static_cast<bool (*)()>(&UseDeviceAicpu)).stubs().will(returnValue(useAicpu_));
         state = MockState{};
         InstallAclMocks();
         InstallDeviceMocks();
@@ -244,7 +258,10 @@ protected:
         AclApi::UnLoad();
         TsdApi::UnLoad();
         HccpApi::UnLoad();
+        GlobalMockObject::verify();
     }
+
+    bool useAicpu_ = false;
 };
 
 void InstallInterfaceMocks()
@@ -275,13 +292,8 @@ class DeviceAicpuContextTest : public DeviceRdmaContextTest {
 protected:
     void SetUp() override
     {
+        useAicpu_ = true;
         DeviceRdmaContextTest::SetUp();
-        const auto *setting = std::getenv(AICPU_ENV);
-        if (setting != nullptr) {
-            wasSet_ = true;
-            saved_ = setting;
-        }
-        ASSERT_EQ(setenv(AICPU_ENV, "1", 1), 0);
         InstallInterfaceMocks();
         HccpApi::RaRdevGetHandle_ptr = [](uint32_t phyId, void **handle) {
             EXPECT_EQ(phyId, PHYSICAL_DEVICE_ID);
@@ -301,16 +313,6 @@ protected:
             return 0;
         };
     }
-
-    void TearDown() override
-    {
-        EXPECT_EQ(wasSet_ ? setenv(AICPU_ENV, saved_.c_str(), 1) : unsetenv(AICPU_ENV), 0);
-        DeviceRdmaContextTest::TearDown();
-    }
-
-    static constexpr const char *AICPU_ENV = "MF_OPENDCC_DEVICE_AICPU";
-    bool wasSet_ = false;
-    std::string saved_;
 };
 
 TEST_F(DeviceAicpuContextTest, BorrowsExistingRdevWithoutOpeningTsd)

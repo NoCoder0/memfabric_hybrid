@@ -21,6 +21,8 @@
 #include "common/genetty_base64.h"
 #include "common/genetty_kv_serdes.h"
 #include "genetty_types.h"
+#include "mf_env_define.h"
+#include "mf_env_util.h"
 
 namespace ock {
 namespace openDCC {
@@ -55,8 +57,8 @@ Result DecodeGid(const std::string &text, uint32_t qpn, uint8_t *gid) noexcept
 
 bool UseDeviceAicpu() noexcept
 {
-    const auto *setting = std::getenv("MF_OPENDCC_DEVICE_AICPU");
-    return setting != nullptr && std::strcmp(setting, "1") == 0;
+    static const bool enabled = mf::MfEnvUtil::GetOptionalUintOrDefault(mf::env::MF_HYBM_RDMA_USE_AICPU, 1U) != 0U;
+    return enabled;
 }
 
 Result VerbsLinkInfo::Export(genetty_link_info_t *info, uint32_t flags) noexcept

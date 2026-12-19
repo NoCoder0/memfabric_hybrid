@@ -11,16 +11,16 @@ Host DRAM 是远端缓存的最终存放位置；A3 不分配本机 DRAM swap，
 
 ## A3 设备初始化与 HCCL 共存
 
-使用 AICPU 时，在 A3 和鲲鹏 CX7 两端的进程启动前设置以下环境变量。
+openDCC 与原生 DEVICE_RDMA 共用 AICPU 开关，默认开启。请在进程启动前为 A3 和鲲鹏 CX7 设置相同的值。
 
 ```bash
 export MF_HYBM_RDMA_USE_OPENDCC=1
-export MF_OPENDCC_DEVICE_AICPU=1
+export MF_HYBM_RDMA_USE_AICPU=1
 ```
 
-A3 使用 AI QP 和 AICPU 提交，CX7 导出 Drain 控制 MR。未设置 `MF_OPENDCC_DEVICE_AICPU` 或设为
-`0` 时，沿用 Host 提交和 CQ 轮询路径。旧的 `MF_OPENDCC_A3_SHARED_RDEV` 和
-`MF_OPENDCC_A3_EXTERNAL_RA` 已移除。之前只设置共享 Rdev 开关的部署需要显式开启 AICPU。
+开启时，A3 使用 AI QP 和 AICPU 提交，CX7 导出 Drain 控制 MR。
+升级后如需保留 Host 提交和 CQ 轮询路径，请在两端显式设置 `MF_HYBM_RDMA_USE_AICPU=0`。
+旧的 `MF_OPENDCC_A3_SHARED_RDEV` 和 `MF_OPENDCC_A3_EXTERNAL_RA` 已移除。
 
 AICPU 路径沿用 MemFabric `RdmaTransportManager::PrepareOpenDevice` 的初始化顺序。
 
@@ -145,8 +145,9 @@ hcc_pingpong device <host1> 21000 0 <host2> 21000
 
 MC 保持现有普通 BM 接入，两端协议使用 `device_rdma`；不要使用历史 provider/代理配置。
 复用既有模型、KV 池、数据和请求发生器，独立生成启动命令，不能先运行旧 `roce_v3.start` 再覆盖冻结库。
-如果缓存池仅需 A3 与 CX7 之间的数据链路，在全部数据 rank 上配置 `MF_OPENDCC_HETEROGENEOUS_ONLY=1`，
-并省略 `tag_op_info`。同类 peer 保留 BM 元数据交换，只在异构 peer 之间建立数据 QP。
+如果鲲鹏节点之间只需交换 BM 元数据，在所有鲲鹏 rank 上配置 `MF_OPENDCC_SKIP_HOST_TO_HOST=1`，
+并省略 `tag_op_info`。该开关默认关闭。开启后仅跳过鲲鹏与鲲鹏之间的数据 QP 建立，
+A3 与 A3、A3 与鲲鹏之间仍按原流程建链。所有 rank 可使用相同的开关配置。
 
 vLLM connector 原 `_register_buffers_if_needed()` 忽略注册返回值，新路径必须先补检查：
 
@@ -414,10 +415,10 @@ A3 按 min(16, peer_depth) 分组，组首与批尾保留 FENCE。旧记录缺�
 销毁时先停止提交和 Drain，随后释放 QP、控制 MR 和通知资源，最后归还设备网络引用。
 
 模型运行时启用 `MF_HYBM_RDMA_USE_OPENDCC=1`，将 HCOMM RDMA、强制未注册传输和
-swap 置零。CX7 启用 `MF_OPENDCC_HETEROGENEOUS_ONLY=1`，同类 Host 间只交换 BM 元数据。
+swap 置零。CX7 之间只交换 BM 元数据，当前版本通过 `MF_OPENDCC_SKIP_HOST_TO_HOST=1` 配置该行为。
 Prefill 保留同机 A3 与异构 CX7 两类数据连接，维持原 32 个 DRAM 段的可达性。Prefill 的
-40 GiB 本地段沿用原对照的 512 MiB 大页资源。功能取证使用
-`MF_OPENDCC_TRACE_COMPLETIONS=1`，性能阶段关闭该开关以保持运行日志级别一致。
+40 GiB 本地段沿用原对照的 512 MiB 大页资源。当前版本在功能取证时开启 MF DEBUG 日志，
+记录每条传输描述符的完成信息。性能测试时关闭 DEBUG 日志，保持各组日志级别一致。
 `MF_OPENDCC_DEVICE_PATH_MTU=4096` 在设备侧尚未获得路径 MTU 时提供已核对的链路值。
 独立通路和 HCCL 共存均通过 A3 201 逻辑卡 0 与鲲鹏 177 `mlx5_3/1` 验证。
 

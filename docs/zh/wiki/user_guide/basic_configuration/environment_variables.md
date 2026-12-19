@@ -27,7 +27,6 @@
 | `MF_DEVICE_UB_QOS` | 0                                                  | device_urma 的 HCOMM channel QoS，取值范围0-7，数值越大优先级越高；非法值回退为0。                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `MF_DEVICE_URMA_ENABLE_UBOE` | 0                                                  | 控制是否在 `DEVICE_URMA` 初始化时使用 UBoE 协议（UBoE 不再是独立的 dataOp 配置项）。设为 `1` 时，若当前机型协议表包含 UBoE 则优先选择 UBoE，否则记录 WARN 并回退到机型默认协议；未设置或设为 `0` 时，按机型协议表的默认优先级选择协议。其他取值视为未开启。 |
 | `MF_HYBM_RDMA_USE_OPENDCC` | 0 | 启用后，纯 device_rdma 实体选择 openDCC，组合协议不受影响。需启用 openDCC 构建并关闭 HCOMM。传输层仅支持 Host 发起的默认场景且不支持代理，纯 device_rdma 的 TRANS 和 OFFLOAD 实体会初始化失败。 |
-| `MF_OPENDCC_DEVICE_AICPU` | 0 | 设置为 1 时，A3 自动复用或创建 Rdev 并使用 AICPU 提交，鲲鹏 CX7 导出 Drain 控制 MR。两端须同时设置。详见 [openDCC 设备初始化](../../../opendcc_r_npu_roce.md)。 |
 | `MF_HYBM_RDMA_USE_HCOMM` | 0                                                  | HCOMM传输开关（仅 `DEVICE_RDMA` 路径生效）。<br>**默认关闭（0）**：未选用 openDCC 时，无论CANN版本，`DEVICE_RDMA`走native RDMA传输（`RdmaTransportManager`），动态注册内存天然支持，无需中转。<br>**置1**：恢复CANN版本判断——CANN ≥ 9.1（ACL ≥ 1.17）时走HCOMM传输（`DeviceRdmaHcommTransportManager`），否则仍走native RDMA。<br>**限制**：A2（Ascend 910B）走HCOMM时，channel MR表为创建时快照（`AicpuTsRoceChannel` 不支持运行时 `UpdateMemInfo`），join后动态注册的内存（如vLLM KV cache）暂不支持直传，此时**必须同时设置 `MF_HYBM_RDMA_FORCE_UNREGISTERED=1` 走swap中转**。A5（Ascend 950）URMA通道支持动态MR更新，不受此限制。 |
 | `MF_LOG_LEVEL` | 无                                                  | MemFabric日志级别，取值范围0-4（0:DEBUG, 1:INFO, 2:WARN, 3:ERROR, 4:OFF）。**仅Python接口下生效，bm/shm场景不生效。**                                                                                                                                                                                                                                                                                                                                                                              |
 | `MF_CONFIG_STORE_URL` | 无（必填）                                              | MemFabric Store URL，用于Transfer Engine初始化时连接配置存储。格式如`tcp://ip:port`。                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -52,7 +51,7 @@
 | `MF_HCOM_RQ_SIZE` | 无                                                  | HCOM接收队列大小，设置后覆盖默认值。                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `MF_HCOM_PREPOST_SIZE` | 无                                                  | HCOM预投递大小，设置后覆盖默认值。                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `MF_HCOM_MAX_SEND_RECV_DATA_CNT` | 无                                                  | HCOM最大发送接收数据计数，设置后覆盖默认值。                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `MF_HYBM_RDMA_USE_AICPU` | 1                                                  | 设置为1时，device_rdma协议使用AICPU算子下发方式进行传输，设置为0时走非AICPU传输通道。注意：当同时设置MF_HYBM_RDMA_USE_HCOMM时，优先走HCOMM传输                                                                                                                                                                                                                                                                                                                                                                          |
+| `MF_HYBM_RDMA_USE_AICPU` | 1 | 原生 DEVICE_RDMA 和 openDCC 共用此开关。设置为 1 时使用 AICPU 提交，设置为 0 时使用 Host 提交。openDCC 的 A3 和鲲鹏 CX7 两端应保持一致。HCOMM 后端不使用此开关。详见 [openDCC 设备初始化](../../../opendcc_r_npu_roce.md)。 |
 
 ## 构建时环境变量
 
@@ -127,9 +126,11 @@ export MF_HYBM_RDMA_SWAP_SPACE_SIZE=$((128))
 
 <a id="mf-hybm-rdma-use-aicpu"></a>
 
-### native RDMA 的 AICPU 直发开关（`MF_HYBM_RDMA_USE_AICPU`）
+### DEVICE_RDMA 的 AICPU 直发开关（`MF_HYBM_RDMA_USE_AICPU`）
 
-在 native RDMA（`RdmaTransportManager`，即 `MF_HYBM_RDMA_USE_HCOMM=0`）路径下，可用 `MF_HYBM_RDMA_USE_AICPU` 选择 QP 管理方式：
+openDCC 启用 AICPU 时，A3 自动复用或创建 Rdev 并使用 AI QP，鲲鹏 CX7 导出 Drain 控制 MR。关闭时，A3 沿用 Host 提交和 CQ 轮询路径。
+
+原生 RDMA 路径根据该开关选择以下 QP 管理方式。
 
 | `MF_HYBM_RDMA_USE_AICPU` | QP 管理 | 说明 |
 |-------------------------|---------|------|
@@ -141,7 +142,7 @@ export MF_HYBM_RDMA_SWAP_SPACE_SIZE=$((128))
   ```
 
 - 仅在 `HYBM_TYPE_HOST_INITIATE`（非 `HYBM_TYPE_AI_CORE_INITIATE`）路径生效；`AI_CORE_INITIATE` 本身已使用 `FixedRanksQpManager`（同样走 AI QP）。
-- 仅作用于 native RDMA；当 `MF_HYBM_RDMA_USE_HCOMM=1` 且 CANN ≥ 9.1 时，`DEVICE_RDMA` 已改走 HCOMM，本开关不生效。
+- 当 `MF_HYBM_RDMA_USE_HCOMM=1` 且 CANN ≥ 9.1 时，`DEVICE_RDMA` 走 HCOMM，本开关不生效。
 - 初版状态：AI QP 创建与设备侧队列信息下发已实现；数据面（AICPU kernel 下发与完成检测）仍在推进中。
 
 ### A5（Ascend 950）URMA 通道

@@ -150,6 +150,9 @@ Result OpenDccTransportManager::CreateTunnel(Peer &peer)
     if (peer.tunnel != nullptr) {
         return BM_OK;
     }
+    /* TODO: Split queue_depth into sq_depth and rq_depth. Add a virtual TunnelOptions() alongside ContextOptions()
+     * so Device and Host can set their own depths (A3 AICPU 8192/256, CX7 256/256). In OpenDCC, derive A3 send
+     * and receive CQ depths from SQ and RQ depths respectively and remove the useAicpu depth override. */
     hcc_tunnel_options_t options{256, MfEnvUtil::GetOptionalUintOrDefault(env::MF_DEVICE_RDMA_TC, RDMA_TRAFFIC_CLASS)};
     peer.tunnel = DlOpenDccApi::hcc_tunnel_create(communicator_, &options);
     BM_ASSERT_LOG_AND_RETURN(peer.tunnel != nullptr, "Create openDCC peer tunnel failed", BM_DL_FUNCTION_FAILED);

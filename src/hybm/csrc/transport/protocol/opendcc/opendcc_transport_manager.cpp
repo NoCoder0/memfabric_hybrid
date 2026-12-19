@@ -77,8 +77,7 @@ Result OpenDccTransportManager::OpenDevice(const TransportOptions &options)
     if (ret != BM_OK) {
         return ret;
     }
-    heterogeneousOnly_ = env::GetEnvStr("MF_OPENDCC_HETEROGENEOUS_ONLY") == "1";
-    traceCompletions_ = env::GetEnvStr("MF_OPENDCC_TRACE_COMPLETIONS") == "1";
+    skipHostToHost_ = env::GetEnvStr("MF_OPENDCC_SKIP_HOST_TO_HOST") == "1";
     bool device = context_.provider == DEVICE_RDMA_GENETTY;
     ret = DlOpenDccApi::hcc_init(device ? GEN_PROT_DEVICE_RDMA : GEN_PROT_HOST_RDMA, device ? "ascend" : "kunpeng", 0);
     if (ret != HCC_OK) {
@@ -308,7 +307,7 @@ std::vector<uint32_t> OpenDccTransportManager::GetConnectedProtocols(uint32_t ra
 
 bool OpenDccTransportManager::IsMetadataOnlyPeer(uint32_t rank) const
 {
-    if (!heterogeneousOnly_) {
+    if (!skipHostToHost_ || context_.provider != HOST_RDMA_GENETTY) {
         return false;
     }
     auto peer = FindPeer(rank);
@@ -316,7 +315,7 @@ bool OpenDccTransportManager::IsMetadataOnlyPeer(uint32_t rank) const
         return false;
     }
     std::lock_guard<std::mutex> lock(peer->mutex);
-    return !peer->removed && peer->provider == context_.provider;
+    return !peer->removed && peer->provider == HOST_RDMA_GENETTY;
 }
 
 Result OpenDccTransportManager::RemoveRanks(const std::vector<uint32_t> &ranks)
@@ -410,9 +409,9 @@ Result OpenDccTransportManager::Transfer(uint32_t rank, const CopyDescriptor &de
         BM_LOG_ERROR("Cannot release completed openDCC request, rank=" << rank);
         std::abort();
     }
-    if (ret == HCC_OK && traceCompletions_) {
+    if (ret == HCC_OK && OutLogger::Instance().GetLogLevel() == DEBUG_LEVEL) {
         for (const auto &desc : descs) {
-            BM_LOG_INFO("openDCC completed op=" << operation << " rank=" << rank << " local=0x" << std::hex
+            BM_LOG_DEBUG("openDCC completed op=" << operation << " rank=" << rank << " local=0x" << std::hex
                                                  << desc.local_address << " remote=0x" << desc.remote_address
                                                  << std::dec << " size=" << desc.size);
         }

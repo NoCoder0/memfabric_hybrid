@@ -94,8 +94,7 @@ private:
     hcc_options_t context_{};
     hcc_t communicator_ = nullptr;
     bool initialized_ = false;
-    bool heterogeneousOnly_ = false;
-    bool traceCompletions_ = false;
+    bool skipHostToHost_ = false;
     std::map<uint64_t, Memory> memories_;
     std::map<uint32_t, std::shared_ptr<Peer>> peers_;
     acc::AccTcpServerPtr server_;
