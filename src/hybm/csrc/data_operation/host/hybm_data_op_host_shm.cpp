@@ -12,6 +12,9 @@
 
 #include "hybm_data_op_host_shm.h"
 
+#include <algorithm>
+#include <array>
+
 #include "hybm_ptracer.h"
 #include "hybm_stream_manager.h"
 #include "vendor/vendor_api.h"
@@ -129,28 +132,32 @@ Result HostDataOpHostShm::BatchCopyHostToHost(void **destAddrs, void **srcAddrs,
     return BM_OK;
 }
 
-Result HostDataOpHostShm::BatchDataCopyLocalBatch(void **destAddrs, void **srcAddrs, const uint64_t *counts,
-                                                  uint32_t batchSize, int32_t direction) noexcept
+uint32_t HostDataOpHostShm::CopyBatchPrefix(void **destAddrs, void **srcAddrs, const uint64_t *counts,
+                                            uint32_t batchSize, int32_t direction) noexcept
 {
-    std::vector<aclrtMemcpyBatchAttr> attrs(batchSize);
-    std::vector<size_t> attrsIds(batchSize);
-    std::vector<size_t> sizes(batchSize);
-    size_t idx = 0;
-    auto deviceLoc = aclrtMemLocation{static_cast<uint32_t>(HybmGetInitDeviceId()),
-                                      aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_DEVICE};
-    auto hostLoc = aclrtMemLocation{0, aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_HOST};
-    for (size_t i = 0; i < batchSize; i++) {
-        if (direction == ACL_MEMCPY_HOST_TO_DEVICE) {
-            attrs[i] = aclrtMemcpyBatchAttr{deviceLoc, hostLoc, {}};
-        } else {
-            attrs[i] = aclrtMemcpyBatchAttr{hostLoc, deviceLoc, {}};
+    constexpr uint32_t batchCap = 4096U;
+    const aclrtMemLocation deviceLoc{static_cast<uint32_t>(HybmGetInitDeviceId()),
+                                     aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_DEVICE};
+    const aclrtMemLocation hostLoc{0, aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_HOST};
+    auto attr = direction == ACL_MEMCPY_HOST_TO_DEVICE ? aclrtMemcpyBatchAttr{deviceLoc, hostLoc, {}}
+                                                       : aclrtMemcpyBatchAttr{hostLoc, deviceLoc, {}};
+    std::array<size_t, 1> attrStarts{0};
+    std::vector<size_t> sizes(std::min(batchCap, batchSize));
+    uint32_t offset = 0;
+    while (offset < batchSize) {
+        const auto count = std::min(batchCap, batchSize - offset);
+        std::copy_n(counts + offset, count, sizes.begin());
+        size_t failIndex = SIZE_MAX;
+        auto ret = VendorApi::Api()->MemcpyBatch(destAddrs + offset, sizes.data(), srcAddrs + offset, sizes.data(),
+                                                 count, &attr, attrStarts.data(), attrStarts.size(), &failIndex);
+        if (ret != BM_OK) {
+            BM_LOG_WARN("HOST_SHM MemcpyBatch failed, falling back to individual copies, ret: "
+                        << ret << " offset: " << offset << " count: " << count << " failIndex: " << failIndex);
+            break;
         }
-        attrsIds[i] = idx++;
-        sizes[i] = counts[i];
+        offset += count;
     }
-    size_t fail_idx = 0;
-    return VendorApi::Api()->MemcpyBatch(destAddrs, sizes.data(), srcAddrs, sizes.data(), sizes.size(), attrs.data(),
-                                         attrsIds.data(), attrs.size(), &fail_idx);
+    return offset;
 }
 
 Result HostDataOpHostShm::BatchCopyDeviceToHost(void **destAddrs, void **srcAddrs, const uint64_t *counts,
@@ -159,10 +166,8 @@ Result HostDataOpHostShm::BatchCopyDeviceToHost(void **destAddrs, void **srcAddr
     if (options.registeredHostShm) {
         return BatchCopyRegisteredAsync(destAddrs, srcAddrs, counts, batchSize, ACL_MEMCPY_DEVICE_TO_HOST, options);
     }
-    if (BatchDataCopyLocalBatch(destAddrs, srcAddrs, counts, batchSize, ACL_MEMCPY_DEVICE_TO_HOST) == BM_OK) {
-        return BM_OK;
-    }
-    for (uint32_t i = 0; i < batchSize; ++i) {
+    const auto copied = CopyBatchPrefix(destAddrs, srcAddrs, counts, batchSize, ACL_MEMCPY_DEVICE_TO_HOST);
+    for (uint32_t i = copied; i < batchSize; ++i) {
         auto ret = CopyDeviceToHost(destAddrs[i], srcAddrs[i], counts[i]);
         if (ret != BM_OK) {
             BM_LOG_ERROR("CopyDeviceToHost failed, ret: " << ret << " i: " << i << std::hex << " src: " << srcAddrs[i]
@@ -180,10 +185,8 @@ Result HostDataOpHostShm::BatchCopyHostToDevice(void **destAddrs, void **srcAddr
     if (options.registeredHostShm) {
         return BatchCopyRegisteredAsync(destAddrs, srcAddrs, counts, batchSize, ACL_MEMCPY_HOST_TO_DEVICE, options);
     }
-    if (BatchDataCopyLocalBatch(destAddrs, srcAddrs, counts, batchSize, ACL_MEMCPY_HOST_TO_DEVICE) == BM_OK) {
-        return BM_OK;
-    }
-    for (uint32_t i = 0; i < batchSize; ++i) {
+    const auto copied = CopyBatchPrefix(destAddrs, srcAddrs, counts, batchSize, ACL_MEMCPY_HOST_TO_DEVICE);
+    for (uint32_t i = copied; i < batchSize; ++i) {
         auto ret = CopyHostToDevice(destAddrs[i], srcAddrs[i], counts[i]);
         if (ret != BM_OK) {
             BM_LOG_ERROR("CopyHostToDevice failed, ret: " << ret << " i: " << i << std::hex << " src: " << srcAddrs[i]

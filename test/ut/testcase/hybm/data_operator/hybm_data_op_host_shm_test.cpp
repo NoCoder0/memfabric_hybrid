@@ -317,6 +317,69 @@ TEST_F(HybmDataOpHostShmTest, BatchDataCopy_StopsEarlyWhenCopyFails)
     EXPECT_EQ(g_memCpyState.counts[1], dataSizes[1]);
 }
 
+TEST_F(HybmDataOpHostShmTest, DeviceBatchRespectsAclLimitAndRetriesOnlyUnfinishedCopies)
+{
+    ASSERT_EQ(dataOp_->Initialize(), BM_OK);
+    constexpr uint32_t limit = 4096;
+    static std::vector<size_t> batches;
+    static bool failTail;
+    static bool toDevice;
+    auto submit = +[](AscendApiImpl *, void **dst, size_t *capacity, void **src, size_t *sizes, size_t count,
+                      void *attrs, size_t *attrStarts, size_t numAttrs, size_t *failIndex) -> ock::mf::Result {
+        const auto offset = batches.size() * limit;
+        batches.push_back(count);
+        EXPECT_EQ(numAttrs, 1U);
+        EXPECT_EQ(attrStarts[0], 0U);
+        const auto &attr = *static_cast<const aclrtMemcpyBatchAttr *>(attrs);
+        constexpr auto host = aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_HOST;
+        constexpr auto device = aclrtMemLocationType::ACL_MEM_LOCATION_TYPE_DEVICE;
+        EXPECT_EQ(attr.srcLoc.type, toDevice ? host : device);
+        EXPECT_EQ(attr.dstLoc.type, toDevice ? device : host);
+        EXPECT_EQ(sizes[0], offset + 1);
+        EXPECT_EQ(capacity[count - 1], offset + count);
+        EXPECT_EQ(*static_cast<uint64_t *>(src[0]), offset + 1);
+        EXPECT_EQ(*static_cast<uint64_t *>(dst[0]), offset + 2);
+        if (count > limit || (failTail && batches.size() == 2)) {
+            *failIndex = 0;
+            return BM_ERROR;
+        }
+        return BM_OK;
+    };
+    MOCKER_CPP(&AscendApiImpl::MemcpyBatch, decltype(submit)).stubs().will(invoke(submit));
+
+    for (auto direction : {HYBM_LOCAL_DEVICE_TO_GLOBAL_HOST, HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE}) {
+        toDevice = direction == HYBM_GLOBAL_HOST_TO_LOCAL_DEVICE;
+        for (auto count : {limit - 1, limit, limit + 1, 16 * limit}) {
+            std::vector<uint64_t> sizes(count + 1);
+            std::vector<void *> src(count), dst(count);
+            for (uint32_t i = 0; i < count; ++i) {
+                sizes[i] = i + 1;
+                src[i] = &sizes[i];
+                dst[i] = &sizes[i + 1];
+            }
+            sizes[count] = count + 1;
+            hybm_batch_copy_params params{src.data(), dst.data(), sizes.data(), count};
+            ResetMemcpyState();
+            batches.clear();
+            failTail = false;
+            EXPECT_EQ(dataOp_->BatchDataCopy(params, direction, {}), BM_OK);
+            EXPECT_EQ(g_memCpyState.callCount, 0U);
+            ASSERT_EQ(batches.size(), (count + limit - 1) / limit);
+            EXPECT_EQ(batches.back(), (count - 1) % limit + 1);
+            if (count == limit + 1) {
+                batches.clear();
+                failTail = true;
+                EXPECT_EQ(dataOp_->BatchDataCopy(params, direction, {}), BM_OK);
+                const auto kind = toDevice ? ACL_MEMCPY_HOST_TO_DEVICE : ACL_MEMCPY_DEVICE_TO_HOST;
+                EXPECT_EQ(g_memCpyState.kinds, (std::vector<uint32_t>{kind}));
+                EXPECT_EQ(g_memCpyState.srcs, (std::vector<const void *>{src.back()}));
+                EXPECT_EQ(g_memCpyState.dsts, (std::vector<void *>{dst.back()}));
+                EXPECT_EQ(g_memCpyState.counts, (std::vector<size_t>{count}));
+            }
+        }
+    }
+}
+
 TEST_F(HybmDataOpHostShmTest, RegisteredDeviceBatchSkipsVendorBatchInBothDirections)
 {
     ASSERT_EQ(dataOp_->Initialize(), BM_OK);
