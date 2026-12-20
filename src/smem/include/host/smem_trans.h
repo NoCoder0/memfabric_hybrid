@@ -100,6 +100,7 @@ int32_t smem_trans_deregister_mem(smem_trans_t handle, void *address);
 
 /**
  * @brief Transfer data to peer with write
+ * @deprecated Use smem_trans_batch_copy and check completion with smem_trans_batch_status_query.
  *
  * @param handle           [in] transfer object handle
  * @param localAddr        [in] Pointer to the start address of local source data storage
@@ -114,6 +115,7 @@ int32_t smem_trans_write(smem_trans_t handle, const void *localAddr, const char 
 
 /**
  * @brief Transfer data to peer with write in batch
+ * @deprecated Use smem_trans_batch_copy and check completion with smem_trans_batch_status_query.
  *
  * @param handle           [in] transfer object handle
  * @param localAddrs       [in] Array of pointers to the start addresses of batch local source data storage
@@ -129,6 +131,7 @@ int32_t smem_trans_batch_write(smem_trans_t handle, const void *localAddrs[], co
 
 /**
  * @brief Read data from peer to local
+ * @deprecated Use smem_trans_batch_copy and check completion with smem_trans_batch_status_query.
  *
  * @param handle           [in] transfer object handle
  * @param localAddr        [in] Pointer to the start address of local received data storage
@@ -143,6 +146,7 @@ int32_t smem_trans_read(smem_trans_t handle, void *localAddr, const char *remote
 
 /**
  * @brief Read data from peer to local in batch
+ * @deprecated Use smem_trans_batch_copy and check completion with smem_trans_batch_status_query.
  *
  * @param handle           [in] transfer object handle
  * @param localAddrs       [in] Array of pointers to the start addresses of batch local received data storage

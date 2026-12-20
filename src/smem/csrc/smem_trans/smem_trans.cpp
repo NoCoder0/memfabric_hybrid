@@ -192,6 +192,7 @@ SMEM_API int32_t smem_trans_write(smem_trans_t handle, const void *local_addr, c
         return result;
     }
 
+    SM_LOG_WARN_LIMIT(__func__ << " is deprecated. Use smem_trans_batch_copy and smem_trans_batch_status_query.");
     return entry->SyncTransfer(const_cast<void *>(local_addr), remote_unique_id, remote_addr, data_size, SMEMB_COPY_L2G,
                                nullptr, flags);
 }
@@ -208,6 +209,7 @@ SMEM_API int32_t smem_trans_batch_write(smem_trans_t handle, const void *local_a
         return result;
     }
 
+    SM_LOG_WARN_LIMIT(__func__ << " is deprecated. Use smem_trans_batch_copy and smem_trans_batch_status_query.");
     return entry->BatchSyncTransfer(const_cast<void **>(local_addrs), remote_unique_id, remote_addrs, data_sizes,
                                     batch_size, SMEMB_COPY_L2G, nullptr, flags);
 }
@@ -224,6 +226,7 @@ SMEM_API int32_t smem_trans_read(smem_trans_t handle, void *local_addr, const ch
         return result;
     }
 
+    SM_LOG_WARN_LIMIT(__func__ << " is deprecated. Use smem_trans_batch_copy and smem_trans_batch_status_query.");
     return entry->SyncTransfer(local_addr, remote_unique_id, const_cast<void *>(remote_addr), data_size, SMEMB_COPY_G2L,
                                nullptr, flags);
 }
@@ -241,6 +244,7 @@ SMEM_API int32_t smem_trans_batch_read(smem_trans_t handle, void *local_addrs[],
         return result;
     }
 
+    SM_LOG_WARN_LIMIT(__func__ << " is deprecated. Use smem_trans_batch_copy and smem_trans_batch_status_query.");
     return entry->BatchSyncTransfer(local_addrs, remote_unique_id, const_cast<void **>(remote_addrs), data_sizes,
                                     batch_size, SMEMB_COPY_G2L, nullptr, flags);
 }

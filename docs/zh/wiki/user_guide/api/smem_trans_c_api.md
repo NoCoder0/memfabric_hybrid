@@ -369,6 +369,8 @@ int32_t smem_trans_deregister_mem(smem_trans_t handle, void *address);
 
 ### 4. 同步读/写
 
+> **淘汰中**：以下四个同步读写接口仍保留原有语义，调用时会限频告警。新代码请使用 `smem_trans_batch_copy` 提交任务，并通过 `smem_trans_batch_status_query` 确认任务完成后再复用缓冲区。
+
 #### smem_trans_read
 
 同步读接口。

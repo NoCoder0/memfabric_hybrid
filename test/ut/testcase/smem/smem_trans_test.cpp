@@ -23,6 +23,7 @@
 #include <cstring>
 #include <thread>
 #include <chrono>
+#include "mf_out_logger.h"
 #include "smem_types.h"
 #include "smem_store_factory.h"
 #include "smem_trans.h"
@@ -804,6 +805,43 @@ TEST_F(SmemTransTest, smem_trans_write_submit_failed_get_entry_failed)
 
     EXPECT_NE(smem_trans_write_submit(invalid_handle, data, REMOTE_ID, remote, 4, stream, 0), SM_OK);
 
+    smem_trans_uninit(0);
+}
+
+TEST_F(SmemTransTest, DeprecatedSyncCallsWarnAndPreserveTransferResults)
+{
+    MOCKER(hybm_init).stubs().will(returnValue(BM_OK));
+    MOCKER(hybm_uninit).stubs().will(ignoreReturnValue());
+    ASSERT_EQ(smem_trans_init(0, 0), SM_OK);
+    SmemTransEntryPtr entry;
+    ASSERT_EQ(SmemTransEntryManager::Instance().CreateEntry(g_trans_options, entry), SM_OK);
+    auto handle = reinterpret_cast<smem_trans_t>(entry.Get());
+    using Transfer = ock::smem::Result (*)(SmemTransEntry *, void **, const std::string &, void **, const size_t *,
+                                           uint32_t, smem_bm_copy_type, void *, uint32_t);
+    MOCKER_CPP(&SmemTransEntry::BatchSyncTransfer, Transfer)
+        .expects(exactly(4))
+        .will(returnValue(static_cast<int>(SM_OK)))
+        .then(returnValue(static_cast<int>(SM_ERROR)))
+        .then(returnValue(static_cast<int>(SM_OK)))
+        .then(returnValue(static_cast<int>(SM_ERROR)));
+    auto warn = +[](OutLogger *, int level, std::string msg) {
+        EXPECT_EQ(level, WARN_LEVEL);
+        EXPECT_NE(msg.find("is deprecated"), std::string::npos);
+    };
+    MOCKER_CPP(&OutLogger::LogLimit, decltype(warn)).expects(exactly(4)).will(invoke(warn));
+    auto &logger = OutLogger::Instance();
+    const auto savedLevel = logger.GetLogLevel();
+    logger.SetLogLevel(WARN_LEVEL);
+    char local{}, remote{};
+    void *src[] = {&local}, *dst[] = {&remote};
+    const void *readOnlySrc[] = {&local}, *readOnlyDst[] = {&remote};
+    size_t sizes[] = {1};
+    EXPECT_EQ(smem_trans_write(handle, &local, UNIQUE_ID, &remote, 1, 0), SM_OK);
+    EXPECT_EQ(smem_trans_batch_write(handle, readOnlySrc, UNIQUE_ID, dst, sizes, 1, 0), SM_ERROR);
+    EXPECT_EQ(smem_trans_read(handle, &local, UNIQUE_ID, &remote, 1, 0), SM_OK);
+    EXPECT_EQ(smem_trans_batch_read(handle, src, UNIQUE_ID, readOnlyDst, sizes, 1, 0), SM_ERROR);
+    logger.SetLogLevel(savedLevel);
+    smem_trans_destroy(handle, 0);
     smem_trans_uninit(0);
 }
 

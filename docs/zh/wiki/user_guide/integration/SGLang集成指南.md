@@ -1,5 +1,7 @@
 # SGLang集成指南
 
+> **直连方式淘汰中**：本文适用于仍使用 `AscendTransferEngine` 直连 MemFabric 的存量部署。新部署请参考 [Mooncake 集成指南](Mooncake-MemFabric-Guide.md)，通过 Mooncake 对接 MemFabric。
+
 ## 概述
 
 本文档介绍如何将 MemFabric 作为传输后端集成到 [SGLang](https://github.com/sgl-project/sglang) 的 PD 分离（Prefill-Decode Disaggregation）场景中。SGLang 通过 `AscendTransferEngine` 封装 `memfabric_hybrid.TransferEngine`，实现跨节点的 KV Cache 高效传输。
