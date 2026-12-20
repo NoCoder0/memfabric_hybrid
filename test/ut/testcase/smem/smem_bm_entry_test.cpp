@@ -22,6 +22,7 @@
 
 #include "hybm_big_mem.h"
 #include "hybm_data_op.h"
+#include "hybm_ptracer.h"
 #include "smem_config_store.h"
 
 using namespace ock::smem;
@@ -926,6 +927,30 @@ TEST_F(SmemBmEntryTest, ExtendLocalMem_ExportFail_NoSizeUpdate)
     auto ret = entry_->ExtendLocalMem(SMEM_MEM_TYPE_HOST, MB);
     EXPECT_EQ(ret, SM_ERROR);
     EXPECT_EQ(entry_->GetRealDRAMSize(), 3ULL * MB);
+}
+
+TEST_F(SmemBmEntryTest, TraceSliceImportAndMmapSeparately)
+{
+    MOCKER(hybm_import).expects(once()).will(returnValue(BM_OK));
+    MOCKER(hybm_mmap).expects(once()).will(returnValue(BM_P2P_NOT_READY));
+    RankFullInfo peer{};
+    peer.rankId = TEST_RANK_ID + 1;
+    static std::vector<uint32_t> starts;
+    static std::vector<std::pair<uint32_t, int32_t>> results;
+    starts.clear();
+    results.clear();
+    const auto saved = g_tracer;
+    g_tracer = {true, [](uint32_t id, const char *) { starts.push_back(id); },
+                [](uint32_t id, uint64_t, int32_t status) { results.emplace_back(id, status); },
+                []() -> uint64_t { return 0; }};
+    EXPECT_EQ(entry_->ImportPeerSlices({peer}), SMEM_OK);
+    peer.externalInfo.push_back(Bytes(8, 0xAB));
+    EXPECT_EQ(entry_->ImportPeerSlices({peer}), SMEM_OK);
+    EXPECT_EQ(entry_->OnEstablishConnection(peer.rankId, {peer}, 0), SMEM_GROUP_P2P_NOT_READY);
+    g_tracer = saved;
+
+    EXPECT_EQ(starts, (std::vector<uint32_t>{TP_SMEM_GROUP_IMPORT_SLICES, TP_SMEM_GROUP_MMAP}));
+    EXPECT_EQ(results, (decltype(results){{TP_SMEM_GROUP_IMPORT_SLICES, 0}, {TP_SMEM_GROUP_MMAP, 1}}));
 }
 
 // Peer slices are imported once by OnAddToWhitelist::ImportPeerSlices, and the group

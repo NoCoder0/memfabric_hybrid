@@ -20,6 +20,7 @@
 #include "mf_env_define.h"
 #include "hybm_ptracer.h"
 #include "mf_env_util.h"
+#include "smem_hybm_ops.h"
 #include "smem_store_factory.h"
 #include "mf_fault_injection_point.h"
 #include "mf_num_util.h"
@@ -879,9 +880,7 @@ int SmemBmEntry::OnAddToWhitelist(uint32_t rankId, const std::vector<RankFullInf
         return importRet;
     }
 
-    TP_TRACE_BEGIN(TP_SMEM_GROUP_EXPORT_ENTITY);
     auto sliceRet = ImportPeerSlices(others);
-    TP_TRACE_END(TP_SMEM_GROUP_EXPORT_ENTITY, sliceRet == SMEM_OK ? 0 : 1);
     if (sliceRet != SMEM_OK) {
         return sliceRet;
     }
@@ -951,7 +950,7 @@ int SmemBmEntry::ImportPeerSlices(const std::vector<RankFullInfo> &others) noexc
     // Pass a real address array: the entity uses it to align imported transport keys with the address the caller
     // will copy to (for a host_provider proxy this is the peer provider's gva, not the proxy slice gva).
     std::vector<void *> sliceAddresses(slices.size(), nullptr);
-    auto ret = hybm_import(entity_, slices.data(), slices.size(), sliceAddresses.data(), 0);
+    auto ret = ImportSlicesWithTrace(entity_, slices, sliceAddresses.data(), 0);
     for (auto &s : slices) {
         hybm_export_info_free(&s);
     }
@@ -1001,7 +1000,7 @@ int SmemBmEntry::OnEstablishConnection(uint32_t rankId, const std::vector<RankFu
         SM_LOG_INFO("OnEstablishConnection rankId=" << rankId << " all " << peers.size() << " peers canceled, skip");
         return SMEM_GROUP_P2P_NOT_READY;
     }
-    auto mmapRet = hybm_mmap(entity_, 0);
+    auto mmapRet = MmapWithTrace(entity_);
     if (mmapRet != BM_OK) {
         // P2P 未就绪属启动竞态期瞬态，根因已在 segment 层记 WARN，由 Server 状态机重试补齐
         if (mmapRet == BM_P2P_NOT_READY) {
@@ -1111,7 +1110,7 @@ int SmemBmEntry::OnAddSlices(uint32_t extendingRankId, const MultiBytes &newSlic
         std::copy(slice.begin(), slice.end(), info.desc);
         infos.push_back(info);
     }
-    auto ret = hybm_import(entity_, infos.data(), infos.size(), nullptr, 0);
+    auto ret = ImportSlicesWithTrace(entity_, infos, nullptr, 0);
     for (auto &info : infos) {
         hybm_export_info_free(&info);
     }
@@ -1126,7 +1125,7 @@ int SmemBmEntry::OnAddSlices(uint32_t extendingRankId, const MultiBytes &newSlic
         }
         return SM_ERROR;
     }
-    auto mmapRet = hybm_mmap(entity_, 0);
+    auto mmapRet = MmapWithTrace(entity_);
     if (mmapRet != BM_OK) {
         // P2P 未就绪可由白名单重试补发，根因已在 segment 层记 WARN
         if (mmapRet == BM_P2P_NOT_READY) {

@@ -28,6 +28,7 @@
 #include "mf_env_define.h"
 #include "mf_env_util.h"
 #include "smem_net_common.h"
+#include "smem_hybm_ops.h"
 #include "smem_store_factory.h"
 #include "smem_trans_def.h"
 #include "smem_tcp_config_store.h"
@@ -403,7 +404,7 @@ int SmemTransConnection::OnEstablishConnection(uint32_t rankId, const std::vecto
         return SMEM_OK;
     }
 
-    auto ret = hybm_mmap(entity_, 0);
+    auto ret = MmapWithTrace(entity_);
     SM_VALIDATE_RETURN(ret == SM_OK, "hybm mmap failed, ret:" << ret, ret);
     // 每个对端独立 override rank 窗口，transport 按各对端的覆盖窗口建连（ConnectRank 幂等，
     // 重复 ESTABLISH 无副作用）
@@ -487,9 +488,8 @@ int SmemTransConnection::ImportPeerInfo(const RankFullInfo &peer) noexcept
     for (const auto &s : slices) {
         hybmInfos.push_back(s.hybmInfo);
     }
-    if (auto ret = hybm_import(entity_, hybmInfos.data(), hybmInfos.size(), global.data(),
-                               HYBM_IMPORT_RANK_ENCODE(overrideRank));
-        ret != BM_OK) {
+    ret = ImportSlicesWithTrace(entity_, hybmInfos, global.data(), HYBM_IMPORT_RANK_ENCODE(overrideRank));
+    if (ret != BM_OK) {
         for (auto &s : slices) {
             hybm_export_info_free(&s.hybmInfo);
         }
@@ -546,7 +546,7 @@ int SmemTransConnection::ImportIncrementalSlices(uint32_t extendingRankId, uint3
     const size_t sliceCount = local.size();
     std::vector<void *> global(sliceCount, nullptr);
     const auto importRet =
-        hybm_import(entity_, hybmInfos.data(), hybmInfos.size(), global.data(), HYBM_IMPORT_RANK_ENCODE(overrideRank));
+        ImportSlicesWithTrace(entity_, hybmInfos, global.data(), HYBM_IMPORT_RANK_ENCODE(overrideRank));
     for (auto &parsed : hybmInfos) {
         hybm_export_info_free(&parsed);
     }
