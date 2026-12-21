@@ -299,11 +299,8 @@ void SmemGroupManagerServer::MarkRankReconnected(uint32_t rankId) noexcept
     {
         std::unique_lock<std::mutex> lock(mutex_);
         if (states_[rankId] != RANK_IDLE) {
-            STORE_LOG_WARN("mark rank:" << rankId << " reconnected, but state not idle: " << states_[rankId]);
-            return;
-        }
-
-        if (!rankBase_[rankId].empty()) {
+            aliveRanks_.insert(rankId);
+        } else if (!rankBase_[rankId].empty()) {
             // 本进程内收到过有效上报，内存值可信
             states_[rankId] = RANK_ACTIVE;
             aliveRanks_.insert(rankId);

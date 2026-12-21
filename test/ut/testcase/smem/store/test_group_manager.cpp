@@ -460,10 +460,18 @@ TEST_F(GmGroupManagerTest, CheckInReconnected_PromotesToActiveAndQueriesLinkStat
     EXPECT_EQ(GetRank(0), RANK_ACTIVE);
 }
 
-TEST_F(GmGroupManagerTest, MarkRankReconnected_NonIdleStateSkips)
+TEST_F(GmGroupManagerTest, MarkRankReconnected_QueriesRestoredRanksWithoutPromoting)
 {
-    ASSERT_EQ(gm_->CheckIn(MakeInfo(0)), 0);
-    gm_->MarkRankReconnected(0);
+    gm_->RestoreState({RANK_CHECKED_IN, RANK_ACTIVE}, {1});
+    for (uint32_t rank : {0U, 1U}) {
+        gm_->MarkRankReconnected(rank);
+        EXPECT_EQ(gm_->aliveRanks_.count(rank), 1U);
+        ASSERT_EQ(gm_->sendQueue_.size(), rank + 1);
+        EXPECT_EQ(gm_->sendQueue_.back().op, SmemGroupManagerServer::SendOp::QUERY_LINK_STATE);
+        EXPECT_EQ(gm_->sendQueue_.back().srcRank, rank);
+    }
+    EXPECT_EQ(GetRank(0), RANK_CHECKED_IN);
+    EXPECT_EQ(GetRank(1), RANK_ACTIVE);
     EXPECT_EQ(gm_->CheckIn(MakeInfo(0)), -1);
 }
 
