@@ -49,6 +49,8 @@ void HcomReconnector::Stop() noexcept
     if (reconnectThread_.joinable()) {
         reconnectThread_.join();
     }
+    std::lock_guard<std::mutex> locker{mapMutex_};
+    taskMap_.clear();
 }
 
 void HcomReconnector::AddRank(uint32_t rankId) noexcept
@@ -83,12 +85,13 @@ Result HcomReconnector::AddReconnectTask(uint32_t rankId, const std::string &nic
     auto timeDifMs = std::chrono::duration_cast<std::chrono::milliseconds>(nextTime - baseTimePoint_).count();
     ReconnectTask task{rankId, nic, timeDifMs};
 
+    std::unique_lock<std::mutex> locker{mapMutex_};
     if (!started_) {
+        locker.unlock();
         BM_LOG_ERROR("HcomReconnector not started.");
         return BM_NOT_INITIALIZED;
     }
 
-    std::unique_lock<std::mutex> locker{mapMutex_};
     if (ranks_.find(rankId) == ranks_.end()) {
         locker.unlock();
         BM_LOG_INFO("rank : " << rankId << " removed, no need reconnect.");
@@ -141,6 +144,9 @@ void HcomReconnector::ReconnectTimeoutTasks() noexcept
     std::vector<ReconnectTask> failedTasks;
     failedTasks.reserve(timeoutTasks.size());
     for (auto &task : timeoutTasks) {
+        if (!started_) {
+            return;
+        }
         auto res = reconnFunc_(task.rankId, task.nic);
         if (res == BM_OK) {
             BM_LOG_TRACE("reconnect for rank id: " << task.rankId << " success.");

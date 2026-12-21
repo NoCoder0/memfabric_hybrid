@@ -2,12 +2,15 @@
  * Copyright (c) Huawei Technologies Co., Ltd. 2023. All rights reserved.
  */
 #include <gtest/gtest.h>
+#include <future>
 #include <list>
 #include <vector>
 #include <unordered_map>
 #include "hybm.h"
 #include "hybm_logger.h"
+#define private public
 #include "host_hcom_reconnector.h"
+#undef private
 
 using namespace ock::mf;
 using namespace ock::mf::transport::host;
@@ -151,4 +154,33 @@ TEST_F(HostHcomReconnectorTest, add_task_retry_failed_remove_rank)
 
     ASSERT_EQ(rank1count, rank1countB);
     ASSERT_EQ(rank2count, rank2countB);
+}
+
+TEST(HostHcomReconnectorStopTest, StopDiscardsRemainingBatchAndRetries)
+{
+    HcomReconnector connector(1, 4);
+    connector.AddRanks({1, 2, 3});
+    for (uint32_t rank : {1U, 2U, 3U}) {
+        const int64_t due = rank == 3 ? 60000 : -1;
+        connector.taskMap_.emplace(ReconnectTaskKey{due, rank}, ReconnectTask{rank, "peer", due});
+    }
+
+    std::promise<void> entered;
+    auto ready = entered.get_future();
+    std::vector<uint32_t> attempts;
+    auto ret = connector.Start([&](uint32_t rank, const std::string &) {
+        attempts.push_back(rank);
+        if (rank == 1) {
+            std::unique_lock<std::mutex> lock(connector.loopWaitMutex_);
+            entered.set_value();
+            connector.loopWaitCond_.wait_for(lock, std::chrono::seconds(2), [&] { return !connector.started_; });
+        }
+        return BM_ERROR;
+    });
+    ASSERT_EQ(ret, BM_OK);
+    auto status = ready.wait_for(std::chrono::seconds(2));
+    connector.Stop();
+    EXPECT_EQ(status, std::future_status::ready);
+    EXPECT_EQ(attempts, std::vector<uint32_t>({1}));
+    EXPECT_TRUE(connector.taskMap_.empty());
 }
