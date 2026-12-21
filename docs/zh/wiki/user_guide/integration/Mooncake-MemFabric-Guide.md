@@ -306,13 +306,11 @@ export MF_PROTOCOL=device_rdma
 
 ### 3.2 Tent 策略配置
 
-`MC_TENT_CONF` 指向的 JSON 应只启用 MemFabric 传输。以下是一份最小配置，需将 `rpc_server_hostname` 替换为本机地址。
+`MC_TENT_CONF` 指向的 JSON 应只启用 MemFabric 传输。以下是一份最小配置，本机地址通过环境变量 `MOONCAKE_LOCAL_HOSTNAME` 设置。
 
 ```json
 {
     "metadata_type": "p2p",
-    "rpc_server_hostname": "<本机 IP>",
-    "rpc_server_port": 0,
     "log_level": "info",
     "transports": {
         "memfabric": { "enable": true }
@@ -326,8 +324,6 @@ export MF_PROTOCOL=device_rdma
 | 字段 | 说明 |
 |---|---|
 | `metadata_type` | `p2p` 表示点对点元数据交换，无需独立 metadata server |
-| `rpc_server_hostname` | Tent RPC 绑定的本机主机名或 IP |
-| `rpc_server_port` | `0` 表示随机端口 |
 | `transports.memfabric.enable` | 启用 MemFabric，其余传输应显式设为 `false` |
 | `policy[].transports` | 策略中只允许使用 `memfabric` |
 
@@ -403,7 +399,7 @@ sysctl -p /etc/sysctl.d/99-hugepages.conf
 
 ### 4.1 在两个节点配置 Mooncake 环境
 
-先按照第 3.2 节在两个节点分别创建 `memfabric_tent.json`，并将每个节点配置中的 `rpc_server_hostname` 改为该节点自己的 IP。随后在 Prefill 和 Decode 节点分别执行以下配置。示例保留 `MOONCAKE_LOCAL_HOSTNAME`，用于兼容读取该变量的 SGLang 版本和其他 Mooncake 接入路径。
+先按照第 3.2 节在两个节点分别创建 `memfabric_tent.json`，无需在 JSON 中填写本机地址。随后在 Prefill 和 Decode 节点分别执行以下配置，并将 `MOONCAKE_LOCAL_HOSTNAME` 设置为该节点自己的 IP；同时兼容读取该变量的 SGLang 版本和其他 Mooncake 接入路径。
 
 ```bash
 # 模型路径和当前节点 IP，按实际环境修改
@@ -426,7 +422,7 @@ export PYTHONPATH="${SP}:${PYTHONPATH}"
 unset MC_FORCE_TCP MF_DATA_OP_TYPE SGLANG_MF_SPLIT_PROTOCOLS
 ```
 
-`MF_PROTOCOL=device_sdma` 仅为本示例配置；使用 RDMA 的节点应改为 `device_rdma`。启动 SGLang 前，先按第 2.3 节完成预检。读取 `MOONCAKE_LOCAL_HOSTNAME` 的版本应在两个节点分别配置本机地址。当前 PD 实现也可能通过 `get_local_ip_auto()` 自动检测本机 IP，多网卡节点需要在启动日志中确认实际使用的地址。
+`MF_PROTOCOL=device_sdma` 仅为本示例配置；使用 RDMA 的节点应改为 `device_rdma`。启动 SGLang 前，先按第 2.3 节完成预检。两个节点应分别将 `MOONCAKE_LOCAL_HOSTNAME` 设置为本机地址。当前 PD 实现也可能通过 `get_local_ip_auto()` 自动检测本机 IP，多网卡节点需要在启动日志中确认实际使用的地址。
 
 ### 4.2 启动 Prefill 节点
 
