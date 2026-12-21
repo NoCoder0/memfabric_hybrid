@@ -17,6 +17,10 @@
 
 #include "smem_tls_options.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef void *smem_acc_server_t;
 typedef void *smem_acc_link_t;
 typedef void *smem_acc_http_request_t;
@@ -160,5 +164,9 @@ typedef void (*smem_acc_http_param_cb)(void *context, const char *name, const ch
  */
 typedef int32_t (*smem_decrypt_cb)(void *context, const char *cipher_text, size_t cipher_text_len, uint8_t *plain_text,
                                    size_t plain_text_len);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif // MEMFABRIC_SMEM_ACC_DEF_H

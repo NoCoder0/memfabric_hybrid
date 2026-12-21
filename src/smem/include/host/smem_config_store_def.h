@@ -16,6 +16,10 @@
 
 #include "smem_tls_options.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef void *smem_config_store_t;
 
 typedef struct {
@@ -41,5 +45,9 @@ typedef int32_t (*smem_config_store_broken_cb)(void *context, uint32_t link_id, 
  *                             valid only during the callback
  */
 typedef void (*smem_config_store_leader_change_cb)(void *context, const smem_config_store_leader_info_t *leader);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif // MEMFABRIC_SMEM_CONFIG_STORE_DEF_H
