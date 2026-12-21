@@ -395,7 +395,6 @@ void JoinableRanksQpManager::ServerSideRunLoop() noexcept
             ServerSideHandleNewClients(newClients);
         }
     }
-    VendorApi::Api()->ResetOwnedDevices();
 }
 
 void JoinableRanksQpManager::ClientSideRunLoop() noexcept
@@ -433,7 +432,6 @@ void JoinableRanksQpManager::ClientSideRunLoop() noexcept
             WaitQpConnections(newServers);
         }
     }
-    VendorApi::Api()->ResetOwnedDevices();
 }
 
 int JoinableRanksQpManager::WaitSocketConnections(const std::set<uint32_t> &newRanks) noexcept

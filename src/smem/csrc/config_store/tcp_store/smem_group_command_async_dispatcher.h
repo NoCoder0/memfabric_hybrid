@@ -164,8 +164,6 @@ private:
     bool hasQueryLinkState_{false};
 
     SmemAsyncCallbackGuard callbackGuard_;
-    // 后台线程退出前归还本库在该线程上绑定的设备引用
-    std::function<void()> resetThreadDeviceRefs_;
     WhitelistCallback onAddToWhitelist_;
     WhitelistCallback onRemoveFromWhitelist_;
     ConnectionCallback onEstablishConnection_;

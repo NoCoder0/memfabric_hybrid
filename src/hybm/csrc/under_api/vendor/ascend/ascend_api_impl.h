@@ -137,6 +137,8 @@ using rtGetLogicDevIdByUserDevIdFunc = int32_t (*)(const int32_t, int32_t *const
 
 class AscendApiImpl : public VendorApiImpl {
 public:
+    AscendApiImpl();
+
     ~AscendApiImpl() override = default;
 
     Result LoadLibrary() override;
@@ -145,7 +147,6 @@ public:
     Result SetDevice(int32_t deviceId, bool force = false) override;
     Result GetDevice(int32_t *deviceId) override;
     Result ResetDevice(int32_t deviceId) override;
-    void ResetOwnedDevices() override;
     int64_t OutstandingDeviceRefs() const noexcept override;
     Result GetDeviceCount(uint32_t *count) override;
     Result GetDeviceInfo(uint32_t deviceId, int32_t moduleType, int32_t infoType, int64_t *val) override;

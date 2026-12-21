@@ -89,6 +89,14 @@ int32_t FakeResetDevice(int32_t device)
     return gResetResult.load();
 }
 
+static void DrainDeviceRefs()
+{
+    while (AscendRtApi().OutstandingDeviceRefs() > 0) {
+        (void)AscendRtApi().ResetDevice(INIT_DEVICE_ID);
+        (void)AscendRtApi().ResetDevice(OTHER_DEVICE_ID);
+    }
+}
+
 struct AclDeviceFunctionsGuard {
     aclrtGetDeviceFunc oldGetDevice{AscendRtApi().pAclrtGetDevice_};
     aclrtSetDeviceFunc oldSetDevice{AscendRtApi().pAclrtSetDevice_};
@@ -106,7 +114,7 @@ struct AclDeviceFunctionsGuard {
     {
         // 先确保假 Reset 可用，归还本线程遗留计数，避免污染后续用例
         AscendRtApi().pAclrtResetDevice_ = FakeResetDevice;
-        AscendRtApi().ResetOwnedDevices();
+        DrainDeviceRefs();
         AscendRtApi().pAclrtGetDevice_ = oldGetDevice;
         AscendRtApi().pAclrtSetDevice_ = oldSetDevice;
         AscendRtApi().pAclrtResetDevice_ = oldResetDevice;
@@ -184,7 +192,7 @@ TEST(HybmDeviceRefTest, SameDeviceSetIsNotCounted)
 
     EXPECT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID), BM_OK);
     EXPECT_EQ(gSetCalls.load(), 0);
-    VendorApi::Api()->ResetOwnedDevices();
+    VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     EXPECT_EQ(gResetCalls.load(), 0);
 }
 
@@ -197,7 +205,7 @@ TEST(HybmDeviceRefTest, ActualSetIsCountedAndReset)
     EXPECT_EQ(gSetCalls.load(), 1);
     EXPECT_EQ(AscendRtApi().OutstandingDeviceRefs(), 1);
 
-    VendorApi::Api()->ResetOwnedDevices();
+    VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     EXPECT_EQ(gResetCalls.load(), 1);
     EXPECT_EQ(gResetDev0.load(), 1);
     EXPECT_EQ(AscendRtApi().OutstandingDeviceRefs(), 0);
@@ -212,7 +220,7 @@ TEST(HybmDeviceRefTest, ForceSetIsCountedPerCall)
     ASSERT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID, true), BM_OK);
     ASSERT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID, true), BM_OK);
 
-    VendorApi::Api()->ResetOwnedDevices();
+    DrainDeviceRefs();
     EXPECT_EQ(gSetCalls.load(), 3);
     EXPECT_EQ(gResetCalls.load(), 3);
     EXPECT_EQ(gResetDev0.load(), 3);
@@ -228,7 +236,7 @@ TEST(HybmDeviceRefTest, MultiDeviceInOneThread)
     ASSERT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID, true), BM_OK);
     ASSERT_EQ(VendorApi::Api()->SetDevice(OTHER_DEVICE_ID, true), BM_OK);
 
-    VendorApi::Api()->ResetOwnedDevices();
+    DrainDeviceRefs();
     EXPECT_EQ(gResetDev0.load(), 2);
     EXPECT_EQ(gResetDev1.load(), 1);
     EXPECT_EQ(AscendRtApi().OutstandingDeviceRefs(), 0);
@@ -244,7 +252,7 @@ TEST(HybmDeviceRefTest, SetFailureIsNotCounted)
     EXPECT_EQ(AscendRtApi().OutstandingDeviceRefs(), 0);
 
     gSetResult = 0;
-    VendorApi::Api()->ResetOwnedDevices();
+    VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     EXPECT_EQ(gResetCalls.load(), 0);
 }
 
@@ -255,12 +263,12 @@ TEST(HybmDeviceRefTest, ResetFailureClearsCountAndLogs)
     ASSERT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID, true), BM_OK);
     gResetResult = -1;
 
-    VendorApi::Api()->ResetOwnedDevices();
+    VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     EXPECT_EQ(gResetCalls.load(), 1);
     EXPECT_EQ(AscendRtApi().OutstandingDeviceRefs(), 0);
 
     gResetResult = 0;
-    VendorApi::Api()->ResetOwnedDevices();
+    VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     EXPECT_EQ(gResetCalls.load(), 1);
 }
 
@@ -273,7 +281,7 @@ TEST(HybmDeviceRefTest, ThreadOwnershipIsolation)
     std::thread worker([&workerTid]() {
         workerTid.store(static_cast<int64_t>(syscall(SYS_gettid)));
         EXPECT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID), BM_OK);
-        VendorApi::Api()->ResetOwnedDevices();
+        VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     });
     worker.join();
 
@@ -282,7 +290,7 @@ TEST(HybmDeviceRefTest, ThreadOwnershipIsolation)
     EXPECT_EQ(gResetTid.load(), workerTid.load());
 
     // 主线程没有记账，重复 Reset 不触发 ACL
-    VendorApi::Api()->ResetOwnedDevices();
+    VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     EXPECT_EQ(gResetCalls.load(), 1);
     EXPECT_EQ(AscendRtApi().OutstandingDeviceRefs(), 0);
 }
@@ -293,8 +301,8 @@ TEST(HybmDeviceRefTest, DoubleResetIsNoop)
     AclDeviceFunctionsGuard guard;
     ASSERT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID, true), BM_OK);
 
-    VendorApi::Api()->ResetOwnedDevices();
-    VendorApi::Api()->ResetOwnedDevices();
+    VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
+    VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     EXPECT_EQ(gResetCalls.load(), 1);
 }
 
@@ -305,7 +313,7 @@ TEST(HybmDeviceRefTest, ResetAfterCleanupIsNoop)
     ASSERT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID, true), BM_OK);
 
     AscendRtApi().pAclrtResetDevice_ = nullptr;
-    VendorApi::Api()->ResetOwnedDevices();
+    VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     EXPECT_EQ(gResetCalls.load(), 0);
     // 账本保留，等符号恢复后仍可归还
     EXPECT_EQ(AscendRtApi().OutstandingDeviceRefs(), 1);
@@ -326,7 +334,7 @@ TEST(HybmDeviceRefTest, OutstandingUnderflowIsGuarded)
 TEST(HybmDeviceRefTest, HybmInitFailureResetsBeforeCleanup)
 {
     // 先加载库，避免 hybm_init 内部 LoadLibrary 覆盖下面注入的假 ACL 函数
-    ASSERT_EQ(DlApi::LoadLibrary(HybmGetGvaVersion()), BM_OK);
+    ASSERT_EQ(DlApi::LoadLibrary(HYBM_GVA_V4), BM_OK);
     AclDeviceFunctionsGuard guard;
 
     auto oldReserve = DlHalApi::pHalMemAddressReserve;
@@ -344,7 +352,7 @@ TEST(HybmDeviceRefTest, HybmInitFailureResetsBeforeCleanup)
 /* UT-17：二次 init 失败不得归还首次 init 仍持有的引用，由最终 uninit 归还 */
 TEST(HybmDeviceRefTest, SecondInitFailureKeepsFirstInitRef)
 {
-    ASSERT_EQ(DlApi::LoadLibrary(HybmGetGvaVersion()), BM_OK);
+    ASSERT_EQ(DlApi::LoadLibrary(HYBM_GVA_V4), BM_OK);
     AclDeviceFunctionsGuard guard;
     ASSERT_EQ(hybm_init(INIT_DEVICE_ID, 0), BM_OK);
     EXPECT_EQ(gSetCalls.load(), 1);
@@ -390,7 +398,8 @@ TEST(HybmDeviceRefTest, WorkerThreadExitResets)
         workerTid.store(static_cast<int64_t>(syscall(SYS_gettid)));
         EXPECT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID, true), BM_OK);
         EXPECT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID, true), BM_OK);
-        VendorApi::Api()->ResetOwnedDevices();
+        VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
+        VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     });
     worker.join();
 
@@ -403,13 +412,10 @@ TEST(HybmDeviceRefTest, WorkerThreadExitResets)
 TEST(HybmDeviceRefTest, EarlyReturnPathStillResets)
 {
     AclDeviceFunctionsGuard guard;
-    ASSERT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID, true), BM_OK);
 
-    auto earlyReturn = []() {
-        ThreadDeviceRefsResetGuard deviceRefsGuard;
-        return 1;
-    };
-    EXPECT_EQ(earlyReturn(), 1);
+    std::thread worker([]() { ASSERT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID, true), BM_OK); });
+    worker.join();
+
     EXPECT_EQ(gResetCalls.load(), 1);
     EXPECT_EQ(AscendRtApi().OutstandingDeviceRefs(), 0);
 }
@@ -423,7 +429,7 @@ TEST(HybmDeviceRefTest, ThreadExitKeepsOtherThreadsRef)
 
     std::thread worker([]() {
         EXPECT_EQ(VendorApi::Api()->SetDevice(INIT_DEVICE_ID, true), BM_OK);
-        VendorApi::Api()->ResetOwnedDevices();
+        VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     });
     worker.join();
 
@@ -431,7 +437,7 @@ TEST(HybmDeviceRefTest, ThreadExitKeepsOtherThreadsRef)
     EXPECT_EQ(gDeviceRefCount.load(), 1);
     EXPECT_EQ(gDeviceReleaseCalls.load(), 0);
 
-    VendorApi::Api()->ResetOwnedDevices();
+    VendorApi::Api()->ResetDevice(INIT_DEVICE_ID);
     EXPECT_EQ(gDeviceRefCount.load(), 0);
     EXPECT_EQ(gDeviceReleaseCalls.load(), 1);
 }

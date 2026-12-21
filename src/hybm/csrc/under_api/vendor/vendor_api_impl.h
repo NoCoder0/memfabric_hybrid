@@ -48,8 +48,6 @@ public:
         (void)deviceId;
         return BM_OK;
     }
-    // 归还当前线程上本库持有的全部设备引用（线程出口调用）
-    virtual void ResetOwnedDevices() {}
     // 进程内本库尚未归还的设备引用总数，仅用于日志与断言
     virtual int64_t OutstandingDeviceRefs() const noexcept
     {

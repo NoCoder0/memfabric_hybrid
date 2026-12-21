@@ -11,7 +11,6 @@
  */
 #include "smem_logger.h"
 #include "smem_thread_pool.h"
-#include "hybm.h"
 
 namespace ock {
 namespace smem {
@@ -138,7 +137,6 @@ void ExecutorService::RunInThread()
 
         DoRunnable(task, runFlag);
     }
-    hybm_reset_owned_devices();
     SM_LOG_INFO("thread " << threadName << " finished.");
 }
 } // namespace smem

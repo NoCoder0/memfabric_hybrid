@@ -284,8 +284,6 @@ void RdmaProviderControlServer::AcceptLoop()
             TP_TRACE_END(TP_HYBM_PROVIDER_HANDSHAKE, 0);
         }
     }
-    // 处理客户端时会按 userId 切换设备，退出前归还本线程绑定的设备引用
-    VendorApi::Api()->ResetOwnedDevices();
 }
 
 RdmaProviderDevice *RdmaProviderControlServer::SelectDevice(uint32_t proxyPhyId, uint32_t proxyRank)

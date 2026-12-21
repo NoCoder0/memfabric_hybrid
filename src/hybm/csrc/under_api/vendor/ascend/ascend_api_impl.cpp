@@ -25,10 +25,45 @@ namespace mf {
 namespace {
 constexpr const char *ASCEND_ACL_LIB_NAME = "libascendcl.so";
 constexpr const char *RUNTIME_LIB_NAME = "libruntime.so";
-// 每线程一张账本：deviceId -> 本线程 Set 成功且尚未归还的次数。
-// thread_local 的析构只释放堆内存，不触达 ACL，不属于兜底释放。
-thread_local std::map<int32_t, int32_t> tlsDeviceRefs;
+
+aclrtResetDeviceFunc *g_ledgerResetSlot = nullptr;
+std::atomic<int64_t> *g_ledgerOutstanding = nullptr;
+
+struct DeviceRefLedger {
+    std::map<int32_t, int32_t> refs;
+    ~DeviceRefLedger()
+    {
+        if (g_ledgerResetSlot == nullptr || *g_ledgerResetSlot == nullptr || refs.empty()) {
+            return;
+        }
+        const auto resetFunc = *g_ledgerResetSlot;
+        for (auto &entry : refs) {
+            while (entry.second > 0) {
+                auto ret = resetFunc(entry.first);
+                if (ret != BM_OK) {
+                    BM_LOG_ERROR("aclrtResetDevice failed, deviceId: " << entry.first << " ret: " << ret
+                                                                       << " tid: " << Func::GetCurTid());
+                } else {
+                    BM_LOG_TRACE("aclrtResetDevice deviceId: " << entry.first << " tid: " << Func::GetCurTid()
+                                                               << " remain: " << (entry.second - 1));
+                }
+                --entry.second;
+                if (g_ledgerOutstanding != nullptr) {
+                    --(*g_ledgerOutstanding);
+                }
+            }
+        }
+        refs.clear();
+    }
+};
+thread_local DeviceRefLedger tlsDeviceRefs;
 } // namespace
+
+AscendApiImpl::AscendApiImpl()
+{
+    g_ledgerResetSlot = &pAclrtResetDevice_;
+    g_ledgerOutstanding = &outstanding_;
+}
 
 Result AscendApiImpl::LoadLibrary()
 {
@@ -217,7 +252,7 @@ Result AscendApiImpl::SetDevice(int32_t deviceId, bool force)
 
 void AscendApiImpl::TrackDeviceRef(int32_t deviceId)
 {
-    ++tlsDeviceRefs[deviceId];
+    ++tlsDeviceRefs.refs[deviceId];
     ++outstanding_;
 }
 
@@ -227,12 +262,12 @@ Result AscendApiImpl::ResetDevice(int32_t deviceId)
         return BM_UNDER_API_UNLOAD;
     }
 
-    auto it = tlsDeviceRefs.find(deviceId);
-    if (it == tlsDeviceRefs.end() || it->second <= 0) {
+    auto it = tlsDeviceRefs.refs.find(deviceId);
+    if (it == tlsDeviceRefs.refs.end() || it->second <= 0) {
         BM_LOG_ERROR("reset device ref underflow, deviceId: " << deviceId << " tid: " << Func::GetCurTid());
-        if (it != tlsDeviceRefs.end()) {
+        if (it != tlsDeviceRefs.refs.end()) {
             it->second = 0;
-            tlsDeviceRefs.erase(it);
+            tlsDeviceRefs.refs.erase(it);
         }
         return BM_ERROR;
     }
@@ -249,32 +284,9 @@ Result AscendApiImpl::ResetDevice(int32_t deviceId)
     --it->second;
     --outstanding_;
     if (it->second <= 0) {
-        tlsDeviceRefs.erase(it);
+        tlsDeviceRefs.refs.erase(it);
     }
     return ret == BM_OK ? BM_OK : BM_ERROR;
-}
-
-void AscendApiImpl::ResetOwnedDevices()
-{
-    if (pAclrtResetDevice_ == nullptr || tlsDeviceRefs.empty()) {
-        return;
-    }
-
-    for (auto &entry : tlsDeviceRefs) {
-        while (entry.second > 0) {
-            auto ret = pAclrtResetDevice_(entry.first);
-            if (ret != BM_OK) {
-                BM_LOG_ERROR("aclrtResetDevice failed, deviceId: " << entry.first << " ret: " << ret
-                                                                   << " tid: " << Func::GetCurTid());
-            } else {
-                BM_LOG_TRACE("aclrtResetDevice deviceId: " << entry.first << " tid: " << Func::GetCurTid()
-                                                           << " remain: " << (entry.second - 1));
-            }
-            --entry.second;
-            --outstanding_;
-        }
-    }
-    tlsDeviceRefs.clear();
 }
 
 int64_t AscendApiImpl::OutstandingDeviceRefs() const noexcept
