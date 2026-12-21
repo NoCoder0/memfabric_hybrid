@@ -6,12 +6,13 @@
 
 | **名称** | **介绍** | **路径** |
 |---------|---------|----------|
-| bm | BM 批量拷贝集成测试 | [bm](./bm/README.md) |
+| bm | BM 拷贝集成测试 | [bm](./bm/README.md) |
 | trans | TransferEngine 双 rank 传输集成测试 | [trans](./trans/README.md) |
+| offload | 双 rank 稀疏拷贝集成测试 | [offload](./offload/README.md) |
 
 ## 设备选择
 
-BM 和 TRANS 共用选卡规则。设备参数为 `--bm-devices` 或 `--trans-devices`，均按 rank 顺序传两个设备。
+所有用例共用选卡规则。设备参数为 `--bm-devices`、`--trans-devices` 或 `--offload-devices`，均按 rank 顺序传两个设备。
 
 | `ASCEND_RT_VISIBLE_DEVICES` | 设备参数 | 选择方式 |
 | --- | --- | --- |
