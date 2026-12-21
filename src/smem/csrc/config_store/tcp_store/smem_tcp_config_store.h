@@ -179,23 +179,34 @@ private:
     // ReConnectAfterBroken 在执行，避免并发 ConnectToPeerServer 破坏 acc 握手。
     void ReconnectWithDedup() noexcept;
 
+    ock::acc::AccConnReq BuildReconnectConnReq() const noexcept;
+    // server 信息已变化时丢弃结果、关闭新链路并返回 SM_NOT_CONNECTED
+    Result PublishReconnectResult(const ock::acc::AccTcpServerPtr &client, const std::string &ip, uint16_t port,
+                                  const ock::acc::AccTcpLinkComplexPtr &newLink) noexcept;
+
+    // 发送失败时在锁外发起或等待重连，结束后用新链路重发一次
     int32_t LocalNonBlockSend(int16_t msgType, uint32_t seqNo, const acc::AccDataBufferPtr &d,
                               const acc::AccDataBufferPtr &cbCtx)
     {
-        std::lock_guard<std::recursive_mutex> guard(mutex_);
-        if (accClientLink_ == nullptr) {
-            return acc::ACC_LINK_ERROR;
-        }
-        auto ret = accClientLink_->NonBlockSend(msgType, seqNo, d, cbCtx);
-        if (ret == acc::ACC_LINK_ERROR) {
-            ReconnectWithDedup();
-            if (accClientLink_ == nullptr) {
-                return acc::ACC_LINK_ERROR;
+        int32_t ret = acc::ACC_LINK_ERROR;
+        {
+            std::lock_guard<std::recursive_mutex> guard(mutex_);
+            if (accClientLink_ != nullptr) {
+                ret = accClientLink_->NonBlockSend(msgType, seqNo, d, cbCtx);
             }
-            ret = accClientLink_->NonBlockSend(msgType, seqNo, d, cbCtx);
         }
-        return ret;
+        if (ret != acc::ACC_LINK_ERROR) {
+            return ret;
+        }
+
+        ReconnectWithDedup();
+        WaitForReconnectDone();
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        return accClientLink_ == nullptr ? acc::ACC_LINK_ERROR : accClientLink_->NonBlockSend(msgType, seqNo, d, cbCtx);
     }
+
+    // 等待进行中的重连结束；处于重连流程或 acc 回调中的线程直接返回
+    void WaitForReconnectDone() noexcept;
 
 private:
     AccStoreServerPtr accServer_;

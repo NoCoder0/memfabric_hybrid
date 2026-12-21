@@ -10,6 +10,7 @@
  * See the Mulan PSL v2 for more details.
 */
 #include <chrono>
+#include <thread>
 #include <pthread.h>
 #include "smem_tcp_config_store.h"
 #include "smem_config_store_logger.h"
@@ -21,11 +22,32 @@
 namespace ock {
 namespace smem {
 constexpr auto CONNECT_RETRY_MAX_TIMES = 60;
+constexpr uint32_t RECONNECT_WAIT_MS = 5000;
+constexpr uint32_t RECONNECT_POLL_MS = 10;
 constexpr int DECIMAL_BASE = 10;
 constexpr int WORLD_SIZE_SHIFT = 32;
 constexpr uint32_t LINK_SEND_QUEUE_SIZE = 4096;
 // requestId layout: high 32 bits carry the rank id, low 32 bits carry the message sequence
 constexpr uint32_t REQUEST_ID_RANK_SHIFT = 32;
+
+// 处于重连流程或 acc 回调中的线程不得等待重连；守卫可嵌套，需恢复原值
+thread_local bool tl_noWaitReconnect = false;
+class NoWaitReconnectGuard {
+public:
+    NoWaitReconnectGuard() noexcept : prev_(tl_noWaitReconnect)
+    {
+        tl_noWaitReconnect = true;
+    }
+    ~NoWaitReconnectGuard()
+    {
+        tl_noWaitReconnect = prev_;
+    }
+    NoWaitReconnectGuard(const NoWaitReconnectGuard &) = delete;
+    NoWaitReconnectGuard &operator=(const NoWaitReconnectGuard &) = delete;
+
+private:
+    bool prev_;
+};
 
 class ClientWaitContext : public ClientCommonContext {
 public:
@@ -844,6 +866,20 @@ Result TcpConfigStore::Unwatch(uint32_t wid) noexcept
     return SM_OK;
 }
 
+void TcpConfigStore::WaitForReconnectDone() noexcept
+{
+    if (tl_noWaitReconnect) {
+        return;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(RECONNECT_WAIT_MS);
+    while (reconnecting_.load(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(RECONNECT_POLL_MS));
+    }
+}
+
 std::shared_ptr<ock::acc::AccTcpRequestContext> TcpConfigStore::SendMessageBlocked(const std::vector<uint8_t> &reqBody,
                                                                                    int waitTimeoutSec) noexcept
 {
@@ -904,36 +940,82 @@ void TcpConfigStore::SetRankId(const int32_t &rankId) noexcept
 
 Result TcpConfigStore::ReConnectAfterBroken(int reconnectRetryTimes) noexcept
 {
+    const NoWaitReconnectGuard noWaitGuard;
     bool expected = false;
     if (!reconnecting_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-        STORE_LOG_ERROR_LIMIT("Reconnect already in progress, rankId: " << rankId_);
+        STORE_LOG_WARN("Reconnect already in progress, rankId: " << rankId_);
         return SM_NOT_CONNECTED;
     }
-    const auto brokenLink = accClientLink_;
+    ock::acc::AccTcpServerPtr client;
+    ock::acc::AccTcpLinkComplexPtr brokenLink;
+    std::string ip;
+    uint16_t port;
+    {
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        client = accClient_;
+        brokenLink = accClientLink_;
+        ip = serverIp_;
+        port = serverPort_;
+    }
+    if (client == nullptr) {
+        reconnecting_.store(false, std::memory_order_release);
+        return SM_NOT_CONNECTED;
+    }
+
     if (brokenLink != nullptr && !brokenLink->Established()) {
         NotifyClientBrokenObservers(brokenLink, false);
     }
     auto retryMaxTimes = reconnectRetryTimes < 0 ? CONNECT_RETRY_MAX_TIMES : reconnectRetryTimes;
+    auto connReq = BuildReconnectConnReq();
+    ock::acc::AccTcpLinkComplexPtr newLink;
+    auto result = client->ConnectToPeerServer(ip, port, connReq, retryMaxTimes, newLink);
+    if (result != 0) {
+        STORE_LOG_ERROR_LIMIT("Reconnect to server failed, ip: " << ip << " port: " << port << " result: " << result);
+        reconnecting_.store(false, std::memory_order_release);
+        return result;
+    }
+
+    result = PublishReconnectResult(client, ip, port, newLink);
+    if (result != SM_OK) {
+        reconnecting_.store(false, std::memory_order_release);
+        return result;
+    }
+
+    STORE_LOG_INFO("Reconnect to server successful, rankId: " << rankId_);
+    if (reconnectHandler) {
+        (void)reconnectHandler();
+    }
+    reconnecting_.store(false, std::memory_order_release);
+    return SM_OK;
+}
+
+ock::acc::AccConnReq TcpConfigStore::BuildReconnectConnReq() const noexcept
+{
     ock::acc::AccConnReq connReq;
     connReq.reconnect = 1;
     connReq.userData = userData_.load(std::memory_order_acquire);
     connReq.rankId =
         rankId_ >= 0 ? ((static_cast<uint64_t>(worldSize_) << WORLD_SIZE_SHIFT) | static_cast<uint64_t>(rankId_))
                      : ((static_cast<uint64_t>(worldSize_) << WORLD_SIZE_SHIFT) | std::numeric_limits<uint32_t>::max());
-    auto result = accClient_->ConnectToPeerServer(serverIp_, serverPort_, connReq, retryMaxTimes, accClientLink_);
-    if (result != 0) {
-        STORE_LOG_ERROR_LIMIT("Reconnect to server failed, ip: " << serverIp_ << " port: " << serverPort_
-                                                                 << " result: " << result);
-        reconnecting_.store(false, std::memory_order_release);
-        return result;
+    return connReq;
+}
+
+Result TcpConfigStore::PublishReconnectResult(const ock::acc::AccTcpServerPtr &client, const std::string &ip,
+                                              uint16_t port, const ock::acc::AccTcpLinkComplexPtr &newLink) noexcept
+{
+    {
+        std::lock_guard<std::recursive_mutex> guard(mutex_);
+        if (accClient_ == client && serverIp_ == ip && serverPort_ == port) {
+            accClientLink_ = newLink;
+            SetConnectStatus(true);
+            return SM_OK;
+        }
     }
-    STORE_LOG_INFO("Reconnect to server successful, rankId: " << rankId_);
-    if (reconnectHandler) {
-        (void)reconnectHandler();
+    STORE_LOG_WARN("Reconnect result discarded, server info changed, ip: " << ip << " port: " << port);
+    if (newLink != nullptr) {
+        newLink->Close();
     }
-    SetConnectStatus(true);
-    reconnecting_.store(false, std::memory_order_release);
-    return SM_OK;
+    return SM_NOT_CONNECTED;
 }
 
 bool TcpConfigStore::ProbeLeaderAlive(int timeoutMs) noexcept
@@ -1001,16 +1083,21 @@ void TcpConfigStore::RegisterServerBrokenHandler(const ConfigStoreServerBrokenHa
 void TcpConfigStore::NotifyClientBrokenObservers(const ock::acc::AccTcpLinkComplexPtr &link,
                                                  bool fromBrokenHandler) noexcept
 {
-    std::lock_guard<std::mutex> notifyGuard(brokenObserverNotifyMutex_);
-    auto linkId = link->Id();
-    if (fromBrokenHandler && pendingBrokenObserverLinks_.erase(linkId) != 0U) {
-        return;
-    }
-    if (notifiedBrokenLinkId_ == linkId) {
-        return;
-    }
     std::vector<std::shared_ptr<ConfigStoreClientBrokenHandler>> observers;
     {
+        std::lock_guard<std::mutex> notifyGuard(brokenObserverNotifyMutex_);
+        auto linkId = link->Id();
+        if (fromBrokenHandler && pendingBrokenObserverLinks_.erase(linkId) != 0U) {
+            return;
+        }
+        if (notifiedBrokenLinkId_ == linkId) {
+            return;
+        }
+        // 先登记再回调，防止 observer 内重入本函数重复通知
+        notifiedBrokenLinkId_ = linkId;
+        if (!fromBrokenHandler) {
+            pendingBrokenObserverLinks_.insert(linkId);
+        }
         std::lock_guard<std::mutex> guard(brokenHandlerMutex_);
         for (auto it = brokenObservers_.begin(); it != brokenObservers_.end();) {
             if (auto observer = it->lock()) {
@@ -1024,14 +1111,12 @@ void TcpConfigStore::NotifyClientBrokenObservers(const ock::acc::AccTcpLinkCompl
     for (const auto &observer : observers) {
         (void)(*observer)();
     }
-    notifiedBrokenLinkId_ = linkId;
-    if (!fromBrokenHandler) {
-        pendingBrokenObserverLinks_.insert(linkId);
-    }
 }
 
 Result TcpConfigStore::LinkBrokenHandler(const ock::acc::AccTcpLinkComplexPtr &link) noexcept
 {
+    // acc 回调线程，不得等待重连
+    const NoWaitReconnectGuard noWaitGuard;
     STORE_LOG_WARN("link broken, linkId: " << link->Id());
     std::vector<ConfigStoreClientBrokenHandler> handlers;
     {
@@ -1059,6 +1144,8 @@ Result TcpConfigStore::LinkBrokenHandler(const ock::acc::AccTcpLinkComplexPtr &l
 
 Result TcpConfigStore::ReceiveResponseHandler(const ock::acc::AccTcpRequestContext &context) noexcept
 {
+    // acc 回调线程，不得等待重连
+    const NoWaitReconnectGuard noWaitGuard;
     STORE_LOG_DEBUG("client received message: " << context.SeqNo());
     std::shared_ptr<ClientCommonContext> clientContext;
 
@@ -1158,6 +1245,10 @@ void TcpConfigStore::TryReconnectByHeartbeat() noexcept
 
 void TcpConfigStore::ReconnectWithDedup() noexcept
 {
+    // acc 回调线程不能发起重连（握手响应依赖该线程处理），交给心跳看门狗
+    if (tl_noWaitReconnect) {
+        return;
+    }
     (void)ReConnectAfterBroken(1);
 }
 
