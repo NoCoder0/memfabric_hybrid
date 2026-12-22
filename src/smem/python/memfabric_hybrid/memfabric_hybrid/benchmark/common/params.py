@@ -132,10 +132,10 @@ class BenchmarkParams:
         return self.proxy_index(rank) if self.is_standalone else rank - self.rank_start
 
     def local_device_index(self, rank):
-        return self.device_indices[self._local_device_slot(rank)]
+        return self.device_indices[self._local_device_slot(rank)] if self.device_indices else 0
 
     def local_device_id(self, rank):
-        return self.devices[self._local_device_slot(rank)]
+        return self.devices[self._local_device_slot(rank)] if self.devices else None
 
     def is_initiator(self, rank, phase, initiator_group=None):
         if self.is_standalone:
@@ -325,21 +325,40 @@ def _resolve_transfer_size(args, backend):
     return transfer_size
 
 
+def _host_only_rdma(protocol, backend, standalone):
+    if protocol != "host_rdma" or backend != "bm" or standalone:
+        return False
+    import torch
+
+    return not hasattr(torch, "npu") or not torch.npu.is_available()
+
+
+def _resolve_rank_plan(args, visible, backend, standalone, cross):
+    if _host_only_rdma(args.protocol, backend, standalone):
+        if args.device is not None:
+            raise ValueError("--device requires an NPU; omit it for host-only RDMA")
+        host_phases = tuple(phase for phase in _HOST_PEER_PHASES if phase.local_mem == "host")
+        phases = parse_directions(args.direction or "all", host_phases)
+        return (), (), 1 if cross else 2, phases
+
+    indices = parse_device_indices(args.device, len(visible))
+    local = _local_rank_count(indices, standalone, cross)
+    devices = [visible[index] for index in indices]
+    return indices, devices, local, _resolve_phases(args, standalone, backend)
+
+
 def build_params(args, visible):
     """Validate the layout and return immutable worker parameters; raises ValueError.
 
     `visible` lists the physical ids of the visible NPUs; logical id i is visible[i].
     """
     endpoint = _parse_endpoint(args.ip)
-    indices = parse_device_indices(args.device, len(visible))
     group = resolve_group(args.group, endpoint.hostname)
     cross = group is not None
     deployment_mode = getattr(args, "deployment_mode", "in_process")
     standalone = deployment_mode == "standalone"
-    local = _local_rank_count(indices, standalone, cross)
-    devices = [visible[index] for index in indices]
     backend = getattr(args, "backend", "bm")
-    phases = _resolve_phases(args, standalone, backend)
+    indices, devices, local, phases = _resolve_rank_plan(args, visible, backend, standalone, cross)
     block_sizes = parse_block_sizes(args.block_size or ("16K:8M" if backend == "trans" else "16K:2M"))
     transfer_size = _resolve_transfer_size(args, backend)
     params = BenchmarkParams(

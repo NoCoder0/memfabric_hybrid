@@ -85,11 +85,13 @@ class _Case:
 
     def seed_own_slot(self):
         """Read-phase target: place the known pattern in its own slot with an untimed local copy."""
-        staging = self.rank.buffer("device")[: self.length]
+        mem = "host" if self.rank.device_id is None else "device"
+        staging = self.rank.buffer(mem)[: self.length]
         staging.copy_(self.expected)
-        torch.npu.synchronize()
+        if mem == "device":
+            torch.npu.synchronize()
         own = self.rank.slot(self.rank.rank_id, self.phase.peer_mem)
-        ret = self.rank.handle.copy_data(staging.data_ptr(), own, self.length, bm.BmCopyType.L2G)
+        ret = self.rank.handle.copy_data(staging.data_ptr(), own, self.length, _COPY_TYPE[("write", mem)])
         require_ok(ret, f"seed own slot rank={self.rank.rank_id} length={self.length}")
 
     def copy_batches(self, count):
@@ -131,7 +133,8 @@ class _Case:
             local.copy_(value)
         else:
             local.fill_(value)
-        torch.npu.synchronize()
+        if self.rank.device_id is not None:
+            torch.npu.synchronize()
 
 
 def _teardown_provider(rank, sync, params, proxies_exited):

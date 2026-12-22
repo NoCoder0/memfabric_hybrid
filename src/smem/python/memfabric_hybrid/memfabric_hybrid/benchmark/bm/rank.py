@@ -49,7 +49,7 @@ class BmRank:
         self.registered = []
 
     def initialize(self):
-        if not self.is_provider:
+        if self.device_id is not None:
             torch.npu.set_device(self.device_index)
         configure_native_logging(self.params.log)
         require_ok(mf.initialize(), "mf.initialize")

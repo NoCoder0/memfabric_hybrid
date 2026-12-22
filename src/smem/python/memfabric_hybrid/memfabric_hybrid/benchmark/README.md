@@ -33,6 +33,16 @@ source "$HOME/mf-benchmark/memfabric_hybrid/set_env.sh"
 使用 `device_urma`，或使用 Trans SDMA 的 Host 方向时，还需执行一次 `mfcli kernel install`。
 跨机测试时两台机器用相同版本的源码和安装包。
 
+## 无卡 BM 测试
+
+安装启用 HCOM 和 RDMA 的无加速器版本（`--xpu_type NONE --build_hcom ON --build_hcom_rdma ON`）和 CPU 版 PyTorch。
+使用进程内 BM 和 `host_rdma` 时，无 NPU 的主机默认只测 `H2rH` 和 `rH2H`，无需指定 `--device`。
+单机启动两个 rank，双机每端启动一个 rank。需要可用的 RDMA 网卡，双机时按下文设置各自的 `--nic` 和相同的 `--ip`。
+
+```bash
+mfcli benchmark bm --protocol host_rdma --direction H2rH,rH2H
+```
+
 ## 单机
 
 ```bash
