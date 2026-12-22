@@ -13,19 +13,17 @@ SGLang 的 PD 分离架构中：
 
 MemFabric 提供 sdma、rdma 等多种传输协议，能够高效支撑上述数据传输。
 
-**核心机制一句话**
-
-MemFabric 通过 Config Store（ASCEND_MF_STORE_URL）做 Prefill/Decode 的相互发现，每个 TransferEngine 实例用 ip:port 作为 session_id 唯一标识——多实例共存的全部麻烦，本质上都源于三件事：端口唯一、协议一致、设备隔离。
+SGLang 通过 bootstrap 交换建链信息，使用 `session_id`（`ip:port`）标识 TransferEngine 实例。部署时需确保端口唯一、传输协议一致、设备分配不重叠。
 
 **部署前必查的5项：**
 
 | 检查项 | 关键点 | 踩坑后果 |
 | --- | --- | --- |
-| Config Store URL | 同一 PD 集群内所有节点必须相同；多组集群用不同端口隔离 | Prefill/Decode 无法互相发现 |
+| Bootstrap 端口 | Decode 可访问 Prefill 的 bootstrap 服务 | 无法获取建链信息 |
 | session_id 端口 | 每个实例唯一；不指定或传 0 时从 MF_CONFIG_STORE_PORT_START~END 自动分配 | 第二个实例初始化失败，返回非 0 |
-| 传输协议 | 同一集群内所有实例必须一致（A2 推荐 device_rdma，A3 推荐 sdma/host_rdma） | 内存注册分布不匹配，传输失败 |
-| NPU 隔离 | ASCEND_RT_VISIBLE_DEVICES + --base-gpu-id 不能重叠；容器里另加 ASCEND_NPU_PHY_ID | 多实例抢占同一设备 |
-| RDMA swap 空间 | MF_HYBM_RDMA_SWAP_SPACE_SIZE × 实例数总量 ≤ 可用 DRAM | 内存不足，传输性能下降或 OOM |
+| 传输协议 | 两端选用当前 SGLang 版本支持的同一协议 | 协议回退或传输失败 |
+| NPU 隔离 | 按进程可见的逻辑编号设置 `--base-gpu-id` | 设备号越界或多实例抢占同一设备 |
+| RDMA swap 空间 | 按收发实体数和进程数核算各类内存 | 内存不足，传输性能下降或 OOM |
 
 ## 环境要求
 
@@ -35,14 +33,16 @@ MemFabric 通过 Config Store（ASCEND_MF_STORE_URL）做 Prefill/Decode 的相�
 |------|---------|
 | CANN | 8.1.RC1 及以上 |
 | HDK | 24.1.RC2（HBM 池化）/ 25.5.0（DRAM 池化） |
-| memfabric-hybrid | 1.0.0 及以上 |
+| memfabric-hybrid | 本文以 `release/1.3` 和 `master` 的直连 TRANS 接口为例 |
 | Python | 3.9+ |
 | 昇腾硬件 | Atlas 800I A2 / Atlas 800 A3 / Atlas 900 A3 SuperPoD |
 
 ### 安装
 
+以下命令安装软件源中的默认版本。已有部署请按[安装指南](../../quick_start/installation.md)选择与当前环境配套的版本。
+
 ```bash
-pip install memfabric-hybrid==1.0.0
+python -m pip install memfabric_hybrid
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
 ```
 
@@ -51,12 +51,9 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 ### 基础环境变量
 
 ```bash
-# 配置存储地址（可选；PD 分离由 MemFabric 自建存储，仅 Offload 等场景需要）
-# export ASCEND_MF_STORE_URL="tcp://<PREFILL_IP>:<PORT>"
-
 # 传输协议（可选，默认 SDMA）
 #   A2 推荐: device_rdma
-#   A3 推荐: sdma（默认）或 host_rdma
+#   A3 超节点内推荐: sdma（默认）
 export ASCEND_MF_TRANSFER_PROTOCOL="sdma"
 
 # 容器内需设置 NPU 物理 ID
@@ -116,7 +113,7 @@ python -m sglang_router.launch_router \
 |------|------|
 | **单机多卡 PD 分离** | 同一机器的不同 NPU 分属 Prefill/Decode 两个角色，各自初始化 TransferEngine |
 | **多 DP rank 共机** | 同机多个 DP rank 各自拥有 TransferEngine |
-| **多组 PD 集群共享机器** | 多套 PD 独立部署共享物理机，端口与 Config Store 需要隔离 |
+| **多组 PD 集群共享机器** | 多套 PD 独立部署共享物理机，需隔离设备和监听端口 |
 | **跨机多节点部署** | Prefill / Decode 分布在多台机器，各自的 TransferEngine 需相互发现 |
 
 ### 核心组件与资源
@@ -125,7 +122,6 @@ python -m sglang_router.launch_router \
 
 | 资源 | 说明 | 多实例冲突风险 |
 |------|------|---------------|
-| **Config Store 连接** | 通过 `store_url`（即 `ASCEND_MF_STORE_URL`）连接到配置存储 | 多个实例可共享，但需确保端口不冲突 |
 | **RPC 端口** | `session_id` 中的端口（`ip:port`），用于实例间通信 | **高** — 每个实例必须使用唯一端口 |
 | **RDMA QP（队列对）** | 底层传输的连接资源 | 因 HCOM/native RDMA 实现而异 |
 | **RDMA Swap 空间** | `MF_HYBM_RDMA_SWAP_SPACE_SIZE` 控制的中转内存 | 进程间独立，不共享 |
@@ -133,18 +129,12 @@ python -m sglang_router.launch_router \
 
 ---
 
-## Config Store 规划
+## Config Store 与 PD 建链
 
-### 共享 vs 隔离
+- MemFabric `release/1.1` 和 `release/1.2` 需要设置 `ASCEND_MF_STORE_URL`（如 `tcp://<IP>:<端口>`）。未设置时，SGLang 传入的 `None` 会在适配层转换为空指针，可能导致 TRANS 初始化失败。
+- `release/1.3`、`release/1.3.2` 和 `master` 的直连 TRANS 固定使用 TCP，无需设置该变量。SGLang v0.5.10～v0.5.13 的 Prefill 节点（`node_rank=0`，后端为 `ascend`）仍会调用 `create_config_store()`。未设置时，`release/1.3` 和 `release/1.3.2` 可能记录 `input store URL is null.` 错误，不影响直连传输。`master` 会跳过创建。
 
-Config Store 是 Prefill 和 Decode 相互发现的纽带。多个 TransferEngine 实例可以共享同一个 Config Store，也可以各自使用独立的。
-
-| 模式 | 适用场景 | 说明 |
-|------|---------|------|
-| **共享 Config Store** | 同一组 PD 集群内的所有实例 | 所有 Prefill 和 Decode 使用同一 `ASCEND_MF_STORE_URL`。MemFabric 内部通过 `session_id` 区分不同实例。**推荐** |
-| **独立 Config Store** | 多组 PD 集群物理隔离 | 每组集群使用不同的 `ASCEND_MF_STORE_URL` 端口，完全隔离 |
-
-> **重要**：共享 Config Store 时，同一 Config Store 下的所有实例必须使用唯一 `session_id`。SGLang 通过 `ip:port` 作为 `session_id`，因此各实例的 RPC 端口必须唯一。
+排查 PD 建链问题时，检查 Prefill 的 bootstrap 服务和两端的 `session_id` 是否可达。
 
 ### Config Store 端口范围
 
@@ -157,25 +147,6 @@ export MF_CONFIG_STORE_PORT_END=65535
 
 # 当 session_id 未指定端口（如 "ip" 或 "ip:0"）时，
 # TransferEngine.initialize() 将自动在此范围内选择端口
-```
-
-### 典型配置示例
-
-#### 单组 PD 集群（共享 Config Store）
-
-```bash
-# 所有节点统一配置
-export ASCEND_MF_STORE_URL="tcp://192.168.1.1:24670"
-```
-
-#### 多组 PD 集群（独立 Config Store）
-
-```bash
-# 集群 A
-export ASCEND_MF_STORE_URL="tcp://192.168.1.1:24670"
-
-# 集群 B
-export ASCEND_MF_STORE_URL="tcp://192.168.1.1:24671"
 ```
 
 ---
@@ -227,31 +198,20 @@ A: 在 Python 层面调用 `engine.get_rpc_port()` 获取实时端口。SGLang �
 | 协议 | 环境变量值 | 适用硬件 | 说明 |
 |------|-----------|---------|------|
 | SDMA（默认） | `sdma` | A3 | Device SDMA 传输，适用于超节点内 |
-| HOST_RDMA | `host_rdma` | A2, A3 | 通过 Host RDMA 网卡传输，跨机场景 |
+| HOST_RDMA | `host_rdma` | A2, A3 | 跨机需显式传入对端可达的 `nic`。当前上游 SGLang 未传入，A2 跨机推荐 `device_rdma` |
 | DEVICE_RDMA | `device_rdma` | A2 | 设备侧 RDMA，A2 跨机推荐 |
 
 ### 协议配置
 
-```bash
-# 通过环境变量设置
-export ASCEND_MF_TRANSFER_PROTOCOL="host_rdma"
+SGLang v0.5.10 和 v0.5.13 的直连后端只接受 `sdma` 和 `device_rdma`。设置其他值时会回退到默认的 SDMA。A2 跨机示例使用：
 
-# 或
+```bash
 export ASCEND_MF_TRANSFER_PROTOCOL="device_rdma"
 ```
 
-代码中协议选择逻辑（`python/sglang/srt/disaggregation/ascend/transfer_engine.py`）：
-
-```python
-transfer_protocol = os.getenv("ASCEND_MF_TRANSFER_PROTOCOL")
-
-if transfer_protocol == "host_rdma":
-    trans_op_type = TransferEngine.TransDataOpType.HOST_RDMA
-elif transfer_protocol is None or transfer_protocol == "sdma":
-    trans_op_type = TransferEngine.TransDataOpType.SDMA
-else:
-    trans_op_type = TransferEngine.TransDataOpType.DEVICE_RDMA
-```
+从 SGLang 提交 `8ab9982851` 起，直连后端根据已安装的 MemFabric 版本动态匹配协议。
+该提交和当前 `main` 中的 `AscendTransferEngine` 均未传入 `nic`。跨机使用 `host_rdma` 时，集成层需向 `TransferEngine.initialize()` 显式传入 `nic="tcp://<本机网卡 IP>:<起始端口>"`。
+未传入时使用回环地址，其他节点无法连接。
 
 ### 多实例下协议一致性要求
 
@@ -267,14 +227,14 @@ else:
 
 | 环境变量 | 默认值 | 说明 | 多实例影响 |
 |----------|--------|------|-----------|
-| `MF_HYBM_RDMA_SWAP_SPACE_SIZE` | 0（device_rdma） | RDMA 单池容量（MiB），A5 远端传输或非 A5 HCOMM 需显式设为非零 | 进程级隔离，每个进程独立分配 |
+| `MF_HYBM_RDMA_SWAP_SPACE_SIZE` | 0 MiB（`device_rdma`）/ 1024 MiB（`host_rdma`，NPU 环境） | RDMA 单池容量（MiB），A5 远端传输或非 A5 HCOMM 需显式设为非零 | 进程级隔离，每个进程独立分配 |
 | `MF_HYBM_RDMA_USE_HCOMM` | 0 | HCOMM 传输开关 | 各实例独立设置 |
 | `HCOM_MAX_SLICE_SIZE` | NPU: 1MB | HCOM 传输最大切片大小 | 各实例独立设置 |
 | `HCOM_RECV_DATA_SIZE` | NPU: 1MB+1KB | HCOM 接收缓冲区大小 | 各实例独立设置 |
 
 ### RDMA 交换空间
 
-各通信实例独立分配交换池。A5 的 DEVICE_RDMA 分别分配 HBM 和 Host DRAM，两者各占配置的容量；其他 DEVICE_RDMA 仅分配 DRAM。部署时分别核算两类内存：
+NPU 环境下，`device_rdma` 的默认交换池大小为 0，`host_rdma` 为 1024 MiB。每个 TRANS 实例分别创建发送和接收实体。两者均分配交换池时，每类内存的总用量为单池大小 × 2 × 进程数。A5 的 DEVICE_RDMA 分别分配 HBM 和 Host DRAM，其他 DEVICE_RDMA 仅分配 DRAM。
 
 ```bash
 # 单池 2 GiB；A5 的 HBM 和 DRAM 各占 2 GiB
@@ -333,7 +293,7 @@ export ASCEND_RT_VISIBLE_DEVICES=1
 
 ### SGLang --base-gpu-id
 
-SGLang 的 `--base-gpu-id` 参数指定当前进程的起始 GPU ID。在单机多实例场景中用于分配不同的 TP 组：
+`--base-gpu-id` 指定进程可见设备中的起始逻辑编号。若每个进程通过 `ASCEND_RT_VISIBLE_DEVICES` 只暴露自己的 8 张卡，两端均从 0 开始。以下示例假设两个进程都能看到全部 16 张卡：
 
 ```bash
 # Prefill：使用 NPU 0-7
@@ -391,7 +351,6 @@ MemFabric 注册内存对齐到 2 MiB 边界。SGLang 在 `AscendKVManager.regis
 ```bash
 # ===== 通用环境 =====
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
-export ASCEND_MF_STORE_URL="tcp://127.0.0.1:24670"
 export SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT=3600
 export SGLANG_DISAGGREGATION_WAITING_TIMEOUT=3600
 
@@ -418,7 +377,7 @@ python -m sglang.launch_server \
     --disaggregation-mode decode \
     --disaggregation-transfer-backend ascend \
     --disaggregation-bootstrap-port 8997 \
-    --base-gpu-id 8 \
+    --base-gpu-id 0 \
     --mem-fraction-static 0.4 &
 
 # ===== Router =====
@@ -429,15 +388,14 @@ python -m sglang_router.launch_router \
     --host 0.0.0.0 --port 8000
 ```
 
-### 示例 2：双机 PD 分离（A2，HOST_RDMA 传输）
+### 示例 2：双机 PD 分离（A2，DEVICE_RDMA 传输）
 
-**场景**：2 台 A2 服务器，每台 8 NPU。节点 1 运行 Prefill，节点 2 运行 Decode，通过 HOST_RDMA 跨机传输。
+**场景**：2 台 A2 服务器，每台 8 NPU。Prefill 和 Decode 各自运行单机 TP8 实例，通过 DEVICE_RDMA 跨机传输。两端分别设置 `--nnodes 1 --node-rank 0`。
 
 ```bash
 # ===== 节点 1（Prefill，IP: 192.168.1.1）=====
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
-export ASCEND_MF_STORE_URL="tcp://192.168.1.1:24670"
-export ASCEND_MF_TRANSFER_PROTOCOL="host_rdma"
+export ASCEND_MF_TRANSFER_PROTOCOL="device_rdma"
 export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
 export SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT=3600
 
@@ -446,7 +404,6 @@ python -m sglang.launch_server \
     --attention-backend ascend --device npu \
     --tp-size 8 --nnodes 1 --node-rank 0 \
     --port 30000 --host 192.168.1.1 \
-    --dist-init-addr 192.168.1.1:5000 --nnodes 2 --node-rank 0 \
     --disaggregation-mode prefill \
     --disaggregation-transfer-backend ascend \
     --disaggregation-bootstrap-port 8996 \
@@ -455,8 +412,7 @@ python -m sglang.launch_server \
 
 # ===== 节点 2（Decode，IP: 192.168.1.2）=====
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
-export ASCEND_MF_STORE_URL="tcp://192.168.1.1:24670"
-export ASCEND_MF_TRANSFER_PROTOCOL="host_rdma"
+export ASCEND_MF_TRANSFER_PROTOCOL="device_rdma"
 export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
 
 python -m sglang.launch_server \
@@ -464,7 +420,6 @@ python -m sglang.launch_server \
     --attention-backend ascend --device npu \
     --tp-size 8 --nnodes 1 --node-rank 0 \
     --port 30001 --host 192.168.1.2 \
-    --dist-init-addr 192.168.1.1:5000 --nnodes 2 --node-rank 1 \
     --disaggregation-mode decode \
     --disaggregation-transfer-backend ascend \
     --disaggregation-bootstrap-port 8997 \
@@ -474,14 +429,13 @@ python -m sglang.launch_server \
 
 ### 示例 3：多组 PD 集群共享同一台机器
 
-**场景**：1 台 A3 超节点（32 NPU），部署两组 PD 集群（集群 A: 8 Prefill + 8 Decode，集群 B: 8 Prefill + 8 Decode），使用不同 Config Store 端口隔离。
+**场景**：1 台 A3 超节点（32 NPU），部署两组 PD 集群，每组使用 8 张 Prefill 卡和 8 张 Decode 卡。
 
 ```bash
-# ===== 集群 A：使用 Config Store 端口 24670 =====
+# ===== 集群 A =====
 
 # Prefill A（NPU 0-7）
-export ASCEND_RT_VISIBLE_DEVICES=0-7
-export ASCEND_MF_STORE_URL="tcp://127.0.0.1:24670"
+export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
 python -m sglang.launch_server \
     ... \
     --port 30000 --disaggregation-mode prefill \
@@ -489,36 +443,33 @@ python -m sglang.launch_server \
     --base-gpu-id 0 &
 
 # Decode A（NPU 8-15）
-export ASCEND_RT_VISIBLE_DEVICES=8-15
-export ASCEND_MF_STORE_URL="tcp://127.0.0.1:24670"
+export ASCEND_RT_VISIBLE_DEVICES=8,9,10,11,12,13,14,15
 python -m sglang.launch_server \
     ... \
     --port 30001 --disaggregation-mode decode \
     --disaggregation-bootstrap-port 8997 \
-    --base-gpu-id 8 &
+    --base-gpu-id 0 &
 
-# ===== 集群 B：使用 Config Store 端口 24671 =====
+# ===== 集群 B =====
 
 # Prefill B（NPU 16-23）
-export ASCEND_RT_VISIBLE_DEVICES=16-23
-export ASCEND_MF_STORE_URL="tcp://127.0.0.1:24671"
+export ASCEND_RT_VISIBLE_DEVICES=16,17,18,19,20,21,22,23
 python -m sglang.launch_server \
     ... \
     --port 30002 --disaggregation-mode prefill \
     --disaggregation-bootstrap-port 8998 \
-    --base-gpu-id 16 &
+    --base-gpu-id 0 &
 
 # Decode B（NPU 24-31）
-export ASCEND_RT_VISIBLE_DEVICES=24-31
-export ASCEND_MF_STORE_URL="tcp://127.0.0.1:24671"
+export ASCEND_RT_VISIBLE_DEVICES=24,25,26,27,28,29,30,31
 python -m sglang.launch_server \
     ... \
     --port 30003 --disaggregation-mode decode \
     --disaggregation-bootstrap-port 8999 \
-    --base-gpu-id 24 &
+    --base-gpu-id 0 &
 ```
 
-> **注意**：两组 PD 集群使用不同的 `ASCEND_MF_STORE_URL`（不同端口）实现 Config Store 隔离。同时需确保 SGLang 的 HTTP port、bootstrap port、dist-init-addr 全都不冲突。
+> **注意**：两组 PD 集群各自使用独立的设备和监听端口。每个进程只看到 8 张卡，逻辑编号均为 0 到 7。
 
 ---
 
@@ -536,7 +487,7 @@ export ENABLE_ASCEND_TRANSFER_WITH_MOONCAKE=true
 export ASCEND_NPU_PHY_ID=0
 ```
 
-Mooncake 模式无需设置 `ASCEND_MF_STORE_URL`：该变量只在 `--disaggregation-transfer-backend ascend` 时由 Prefill 节点读取；Mooncake 自身通过 `mooncake-transfer-engine` 建立连接，MemFabric 仅作为其传输后端。
+Mooncake 模式通过 `mooncake-transfer-engine` 建立连接，无需设置 `ASCEND_MF_STORE_URL`。
 
 ---
 
@@ -570,12 +521,8 @@ Mooncake 模式无需设置 `ASCEND_MF_STORE_URL`：该变量只在 `--disaggreg
 ### 日志获取
 
 ```bash
-# MemFabric 日志级别（仅 Python 接口生效）
-export MF_LOG_LEVEL=0   # DEBUG
-export MF_LOG_LEVEL=1   # INFO
-export MF_LOG_LEVEL=2   # WARN
-export MF_LOG_LEVEL=3   # ERROR（默认）
-export MF_LOG_LEVEL=4   # OFF
+# MemFabric Python TRANS 接口，以下示例启用 DEBUG
+export MF_LOG_LEVEL=0
 
 # SGLang 日志
 export SGLANG_LOG=debug
@@ -591,9 +538,9 @@ export SGLANG_LOG=debug
 |------|--------|------|
 | `MF_CONFIG_STORE_PORT_START` | 9000 | Config Store 可用端口范围起始值 |
 | `MF_CONFIG_STORE_PORT_END` | 65535 | Config Store 可用端口范围结束值 |
-| `MF_HYBM_RDMA_SWAP_SPACE_SIZE` | 0（device_rdma） | RDMA 单池容量（MiB），A5 远端传输或非 A5 HCOMM 需显式设为非零 |
+| `MF_HYBM_RDMA_SWAP_SPACE_SIZE` | 0 MiB（`device_rdma`）/ 1024 MiB（`host_rdma`，NPU 环境） | RDMA 单池容量（MiB），A5 远端传输或非 A5 HCOMM 需显式设为非零 |
 | `MF_HYBM_RDMA_USE_HCOMM` | 0 | HCOMM 传输开关（0=Native RDMA, 1=HCOMM） |
-| `MF_LOG_LEVEL` | 3 | 日志级别（0=DEBUG, 1=INFO, 2=WARN, 3=ERROR, 4=OFF） |
+| `MF_LOG_LEVEL` | 未设置 | Python TRANS 日志级别（0=DEBUG, 1=INFO, 2=WARN, 3=ERROR, 4=FATAL, 5=TRACE）。`release/1.1` 使用 `ASCEND_MF_LOG_LEVEL`，`release/1.2`、`release/1.3` 和 `master` 兼容该旧名 |
 | `HCOM_MAX_SLICE_SIZE` | NPU: 1MB | HCOM 传输最大切片大小 |
 | `HCOM_RECV_DATA_SIZE` | NPU: 1MB+1KB | HCOM 接收缓冲区大小 |
 | `ASCEND_HOME_PATH` | —（必填） | CANN 安装路径 |
@@ -603,9 +550,8 @@ export SGLANG_LOG=debug
 
 | 变量 | 说明 |
 |------|------|
-| `ASCEND_MF_STORE_URL` | 可选。MemFabric Config Store 地址，格式 `tcp://ip:port`；PD 分离无需设置，仅 Offload 等场景需要 |
-| `ASCEND_MF_TRANSFER_PROTOCOL` | 传输协议，可选 `sdma` / `host_rdma` / `device_rdma` |
-| `ASCEND_MF_HCOM_URL` | HCOM 带外地址，格式 `tcp://<RoCE IP>:<base port>`（`host_rdma` / `device_rdma` 使用） |
+| `ASCEND_MF_STORE_URL` | 直连 TRANS 在 `release/1.1` 和 `release/1.2` 中必填，在 `release/1.3`、`release/1.3.2` 和 `master` 中无需设置。详见[Config Store 与 PD 建链](#config-store-与-pd-建链) |
+| `ASCEND_MF_TRANSFER_PROTOCOL` | 直连传输协议，默认为 `sdma`。支持范围见[传输协议选择](#传输协议选择) |
 | `ASCEND_NPU_PHY_ID` | 容器内 NPU 物理 ID |
 | `ENABLE_ASCEND_TRANSFER_WITH_MOONCAKE` | 是否使用 Mooncake + MemFabric 混合模式 |
 
