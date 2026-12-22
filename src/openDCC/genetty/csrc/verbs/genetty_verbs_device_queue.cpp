@@ -150,7 +150,10 @@ Result DeviceVerbsQueue::Import(genetty_link_info_t *info, uint32_t flags) noexc
     }
     if (attr_.pathMtu == 0 && (peer.Type() == HOST_RDMA_GENETTY || aicpu_.Active())) {
         // TODO: Investigate why RaGetQpAttr returns a zero path MTU after RaTypicalQpModify on A3.
-        // Verify whether querying the A3 port's active_mtu can replace this manual fallback.
+        // When A3 hardware is available, check whether libdsmi_network.so exports dsmi_get_mtu.
+        // Before replacing this fallback, verify how the NIC MTU returned by dsmi_get_mtu(logicId_, 0, &mtu)
+        // maps to the port's active_mtu and the QP path MTU. The previous test suggested 8192 -> 4096 bytes.
+        // If verified, cache the converted MTU in DeviceRdmaContext to avoid a DSMI query per QP.
         const auto *value = std::getenv("MF_OPENDCC_DEVICE_PATH_MTU");
         const std::string_view configuredMtu = value == nullptr ? "" : value;
         const auto mtu = std::find(DEVICE_PATH_MTUS.begin(), DEVICE_PATH_MTUS.end(), configuredMtu);
